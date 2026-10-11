@@ -26,8 +26,21 @@
    the 320px slot is untouched and every other height gets a cover page rather than a void. */
 @media (min-height: 440px) {
   .splash { align-items: center; }
-  .card { max-height: 420px; }
+  /* Bounded by the slot, sized by the content - NOT capped at a fixed 420px. The cap stopped the
+     card stretching into a void, but `align-items: center` already does that on its own (a centred
+     flex item is not stretched), so all the cap still did was squeeze: on a phone whose fonts run
+     wider than the harness's, the card needed ~440px, got 420, and the flex column took the
+     difference out of `.brief` - cutting the item labels in half behind the docket's top rule.
+     Reproduced in the probe at 360x500 (`.brief` 108px of content in a 97px box) before the fix. */
+  .card { max-height: 100%; }
 }
+/* The last line of defence, set by fitBrief() in splash.ts: when `.brief` still cannot hold what is
+   in it - a slot shorter than the content, fonts no harness has - the least important thing goes
+   whole rather than everything being cut. The hook first (the 320px slot already drops it, dec. 142),
+   then the words under the glyphs, then the row itself. Half a label is worse than none. */
+.card.fit-1 .rules:not(.rows) { display: none; }
+.card.fit-2 .il { display: none; }
+.card.fit-3 .items { display: none; }
 
 .card {
   flex: 1 1 auto; min-height: 0;

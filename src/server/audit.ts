@@ -116,7 +116,7 @@ async function auditStreak(r: Report, uid: string, st: Record<string, string>): 
   // wrong run instead of catching it.
   const regRows = await redis.zRange("lt:posts", 0, -1, { by: "rank" });
   const reg = regRows.map((m) => m.member);
-  const { pending } = registryFront(regRows, today);
+  const { pending } = registryFront(regRows, Date.now());
   const c = runsOfCases(reg, new Set(chain), pending);
   push(r, `      chain ${freshCasesKey(uid)} n=${chain.length}/${reg.length} published` +
     ` → run=${c.run} best=${c.best}` +

@@ -9,7 +9,7 @@ import { effectiveValue, effectiveCount, type GridState, type PuzzleCtx } from "
 import { FLAIR_TOKENS, TIME_TOKENS, THEME_BY_ID } from "../shared/themes.js";
 import { Puzzle, adviseOnGrid, gridFits, type Advice } from "./engine.js";
 import {
-  leaderboardRouter, writeSolve, readBoard, currentDay, LAST_DAY_KEY, dayKey,
+  leaderboardRouter, writeSolve, readBoard, currentDay, LAST_DAY_KEY, dayKey, closedFresh,
   userKey, daysKey, ALLTIME_KEY,
 } from "./leaderboard.js";
 import { flairRouter, queueFlairUpdate, rankState } from "./flair.js";
@@ -946,11 +946,11 @@ router.post("/api/check", async (req, res) => {
     // CASE's publication date. Feeding this the case's date is the bug in streak.ts's header - it
     // reset a run to 1 on every hole in the archive, and let closing an old case destroy a live run.
     const visit = visitDay();
-    // `fresh` is the same question the points bonus asks - closed on the case's own day - and the
-    // streak now counts exactly those. `postId` is what the chain is made of: the run is a walk
-    // back along `lt:posts`, so a link has to name the case it is.
+    // `fresh` is the same question the points bonus asks - closed while the case was live, i.e.
+    // within 24 hours of it going out (CASE_WINDOW_MS) - and the streak counts exactly those.
+    // `postId` is what the chain is made of: the run is a walk back along `lt:posts`.
     await recordVisit(userId, visit, {
-      newCase: true, username: uname ?? null, postId, fresh: visit === day,
+      newCase: true, username: uname ?? null, postId, fresh: await closedFresh(postId, day),
     });
     // The marker goes down only once the visit is actually in, for the same reason the boards
     // reconcile on every check: if the line above throws, the retry arrives as a replay and heals
@@ -985,7 +985,7 @@ router.post("/api/check", async (req, res) => {
     // stays fresh however often the post is reopened, and an archive close cannot become fresh by
     // being reopened on a later day.
     await writeSolve({
-      userId, date: day, postId, tier: entry.tier, timeSec, hints, fresh: visitDay() === day,
+      userId, date: day, postId, tier: entry.tier, timeSec, hints, fresh: await closedFresh(postId, day),
     });
     // Rank flair, queued on EVERY solve rather than written once - that is what keeps it from
     // freezing at whatever rank the player held the first time. See src/server/flair.ts.

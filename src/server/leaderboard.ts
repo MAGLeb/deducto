@@ -247,15 +247,35 @@ export const STREAK_CUR_KEY = "lb:streakcur";
  * Found by adversarial review and reproduced through the real routes, not by a test.
  */
 export function registryFront(
-  reg: { member: string; score: number }[], today: string,
+  reg: { member: string; score: number }[], nowMs: number,
 ): { decided: string | null; pending: Set<string> } {
   const pending = new Set<string>();
   for (let i = reg.length - 1; i >= 0; i--) {
-    const day = new Date(reg[i].score).toISOString().slice(0, 10);
-    if (day >= today) { pending.add(reg[i].member); continue; }
+    if (reg[i].score + CASE_WINDOW_MS > nowMs) { pending.add(reg[i].member); continue; }
     return { decided: reg[i].member, pending };
   }
   return { decided: null, pending };   // nothing has gone by yet: nothing can have been missed
+}
+
+/**
+ * A case is live for 24 hours from the moment it is published - not until the end of the UTC day.
+ *
+ * The UTC day was the rule, and it was short by more than half: cases go out at 13:00 UTC (15:00 in
+ * Belgrade), so "the case's own day" ended eleven hours later, at 2 a.m. Belgrade time. Anyone who
+ * played in the morning - and the comments say that is exactly when people play - had already
+ * missed it, lost their run, and lost the freshness bonus with it. The owner's rule: "ровно до
+ * следующего дня трёх часов дня". The epilogue comment already used this window (herald.ts closes
+ * the case 24 h after publication); the streak and the bonus now agree with it.
+ */
+export const CASE_WINDOW_MS = 86_400_000;
+
+/** Closed while the case was live? Read off the case's own publication time in the registry. A post
+    that is not there - older than the registry's cap, or a fixture that never registered one - falls
+    back to the old calendar rule, which can only ever be stricter. */
+export async function closedFresh(postId: string, caseDate: string, nowMs = Date.now()): Promise<boolean> {
+  const at = await redis.zScore(POSTS_KEY, postId);
+  if (at !== undefined && at !== null) return nowMs < at + CASE_WINDOW_MS;
+  return caseDate === todayUtc();
 }
 /** One case's own board, keyed by post. Owned by index.ts; read here only to answer "who closed the
     newest case", which is the entire liveness question once its day has passed. */
@@ -658,7 +678,7 @@ async function liveStreaks() {
   const live = rows.filter((r) => r.score > 0);
   if (!live.length) return [];
   const reg = await redis.zRange(POSTS_KEY, 0, -1, { by: "rank" });
-  const { decided, pending } = registryFront(reg, todayUtc());
+  const { decided, pending } = registryFront(reg, Date.now());
   if (!decided) return live;          // nothing has gone by yet: nothing can have been missed
   // A run survives if its owner closed the newest DECIDED case - or one of today's, which is the
   // player who has already restarted a run on a case still in progress. Everyone else let a case

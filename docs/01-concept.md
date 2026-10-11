@@ -51,7 +51,7 @@ only in theme would be one format with two skins.
 
 The formats vary. The meta layer around them does not, and it is where most of the product lives:
 
-- **the streak** — consecutive published puzzles closed on the day each ran;
+- **the streak** — consecutive published puzzles, each closed within 24 hours of going out;
 - **solve time**, and the day's leaderboard built from it;
 - **personal stats** — puzzles closed, best time, points, rank;
 - **the result card** after a solve, shareable by construction because it is a Reddit post;

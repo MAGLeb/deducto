@@ -276,7 +276,7 @@ export async function readStreak(userId: string): Promise<StreakState> {
     redis.hGetAll(streakKey(userId)),
     redis.zRange(POSTS_KEY, 0, -1, { by: "rank" }),
   ]));
-  const { decided, pending } = registryFront(reg, visitDay());
+  const { decided, pending } = registryFront(reg, Date.now());
   return stateOf(h, decided, pending);
 }
 
@@ -413,7 +413,7 @@ export async function recordVisit(
   // path is the one that owns the number, so the two definitions could not be allowed to differ.
   const scored = [...feed.entries()].map(([member, score]) => ({ member, score }))
     .sort((a, b) => a.score - b.score);
-  const front = registryFront(scored, visitDay());
+  const front = registryFront(scored, Date.now());
   const { run, best } = runsOfCases(posts.map((p) => p.member), closed, front.pending);
 
   const days = (await redis.zRange(vkey, 0, -1, { by: "rank" })).map((m) => m.member);

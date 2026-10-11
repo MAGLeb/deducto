@@ -52,7 +52,7 @@ const pad = (n: number) => String(n).padStart(2, "0");
    ceiling they had already gone through. The bonus is also the whole reason to come back on the day
    a case lands, which makes it the last thing this sentence should have been leaving out. */
 const POINTS_RULE =
-  "500 points a case, more for speed, 60 off per hint (300-1000) - plus 250 for closing it on the day it lands.";
+  "500 points a case, more for speed, 60 off per hint (300-1000) - plus 250 for closing it within 24 hours of it going out.";
 export const fmtTime = (s: number) => `${pad(Math.floor(s / 60))}:${pad(s % 60)}`;
 
 function el(tag: string, cls?: string, text?: string): HTMLElement {
@@ -101,7 +101,7 @@ export function boardMeta(view: BoardView): string {
     // where a Monday empties the calendar one. Freshness is in the arithmetic, so the sentence says
     // so - a player reading a board they are not on is owed the reason.
     case "week": return "The last seven cases. 500 points a case, more for speed, 60 off per hint, "
-      + "and 250 more for closing a case on the day it ran.";
+      + "and 250 more for closing a case within 24 hours of it going out.";
     // The second sentence is behaviour a player cannot guess: a day the sub published nothing is
     // not a day they failed, because there was no case to close (src/server/streak.ts). What DID
     // change with the unit is that an archive case no longer advances a run - it is still a case
@@ -109,7 +109,7 @@ export function boardMeta(view: BoardView): string {
     // The board ranks the run that is STILL GOING, not the record - a table of records nobody can
     // affect today is a monument. So the footnote has to say the thing that makes it a race: your
     // row survives tonight only if you close the next case on its own day.
-    case "streak": return "Runs still going - cases closed in a row, each on the day it ran. "
+    case "streak": return "Runs still going - cases closed in a row, each within 24 hours of going out. "
       + "Miss a case and your run leaves this board. A day the sub published nothing does not "
       + "break a run: there was nothing to miss.";
     case "alltime": return `Every case since day one. ${POINTS_RULE}`;

@@ -571,9 +571,14 @@ const SK = () => HASHES.get(`streak:${USER}`) ?? {};
 const CHAIN = () => [...(ZSETS.get(`streak:cases:${USER}`) ?? new Map()).keys()];
 
 /** Publish a case into the registry, which is the feed the chain is walked along. */
+// Published RELATIVE TO NOW: a case dated today went out an hour ago (still live), one dated N days
+// back went out N days and an hour ago (its 24-hour window is over). A fixed clock time - this used
+// to be 10:00 UTC - made every liveness check depend on the hour the suite happened to run, once a
+// case's window became "24 hours from publication" rather than "the rest of the UTC day".
 function publish(postId: string, date: string) {
   const posts = ZSETS.get("lt:posts") ?? new Map<string, number>();
-  posts.set(postId, Date.parse(`${date}T10:00:00Z`));
+  const daysAgo = Math.round((Date.parse(`${todayUtc()}T00:00:00Z`) - Date.parse(`${date}T00:00:00Z`)) / 86_400_000);
+  posts.set(postId, Date.now() - daysAgo * 86_400_000 - 3_600_000);
   ZSETS.set("lt:posts", posts);
   STRINGS.set("lt:lastPostId", postId);
   STRINGS.set("lt:lastPostDay", date);
@@ -1144,6 +1149,52 @@ section("The per-case record: seeded and written by the hourly job, no button");
   const stamp = STRINGS.get("caselog:dumpedAt:v2");
   await call("POST", "/internal/scheduler/case-stats");
   check("…and not again within the day", STRINGS.get("caselog:dumpedAt:v2") === stamp, "");
+  resetRedis();
+  post(sameDay);
+  context.postId = POST;
+}
+
+section("A case is live for 24 hours from publication, not until the end of the UTC day");
+// Owner, 2026-10-11: cases go out at 15:00 Belgrade (13:00 UTC) and a player must have "ровно до
+// следующего дня трёх часов дня". The rule was the UTC calendar day, which ended at 02:00 Belgrade -
+// eleven hours after publication - so a morning solve the next day lost the run AND the +250 bonus.
+{
+  resetRedis();
+  // Yesterday's case went out 20 hours ago: past UTC midnight, still inside its 24-hour window.
+  const ago = (h: number) => Date.now() - h * 3_600_000;
+  ZSETS.set("lt:posts", new Map([["t3_prev", ago(44)], ["t3_live", ago(20)]]));
+  STRINGS.set("lt:lastPostId", "t3_live");
+  STRINGS.set("lt:lastPostDay", shiftDay(todayUtc(), -1));
+  ZSETS.set(`streak:cases:${USER}`, new Map([["t3_prev", ago(44)]]));
+  HASHES.set(`streak:${USER}`, { current: "1", best: "1", lastFreshPost: "t3_prev" });
+  context.postId = "t3_live";
+  context.postData = { idx: 0, date: shiftDay(todayUtc(), -1), n: 2, level: 0 };
+  // Before solving: the run must still stand - the case is live.
+  let d = await call("GET", "/api/daily");
+  check("20 hours after publication the run is still standing", d.json?.meta?.streakCurrent === 1,
+    JSON.stringify(d.json?.meta?.streakCurrent));
+  await call("POST", "/api/check", { grid: solvedGrid(BANK[0]), timeSec: 120, hints: 0 });
+  check("…and closing it then EXTENDS the run", HASHES.get(`streak:${USER}`)?.current === "2",
+    JSON.stringify(HASHES.get(`streak:${USER}`)));
+  // The day's record is filed under the CASE's date, which is yesterday's here.
+  const rec = Object.values(HASHES.get(`lb:solves:${shiftDay(todayUtc(), -1)}`) ?? {})[0] ?? "";
+  check("…and earns the bonus for closing a live case", decodeSolve(NAME, rec)?.fresh === true, rec);
+
+  // 25 hours on, the window is shut: a close is an archive close.
+  resetRedis();
+  ZSETS.set("lt:posts", new Map([["t3_prev", ago(49)], ["t3_old", ago(25)]]));
+  STRINGS.set("lt:lastPostId", "t3_old");
+  ZSETS.set(`streak:cases:${USER}`, new Map([["t3_prev", ago(49)]]));
+  HASHES.set(`streak:${USER}`, { current: "1", best: "1", lastFreshPost: "t3_prev" });
+  context.postId = "t3_old";
+  context.postData = { idx: 0, date: shiftDay(todayUtc(), -1), n: 2, level: 0 };
+  d = await call("GET", "/api/daily");
+  check("25 hours after publication a run that missed it is over", d.json?.meta?.streakCurrent === 0,
+    JSON.stringify(d.json?.meta?.streakCurrent));
+  await call("POST", "/api/check", { grid: solvedGrid(BANK[0]), timeSec: 120, hints: 0 });
+  const rec2 = Object.values(HASHES.get(`lb:solves:${shiftDay(todayUtc(), -1)}`) ?? {})[0] ?? "";
+  check("…and closing it then is an archive close: no bonus", decodeSolve(NAME, rec2)?.fresh === false, rec2);
+
   resetRedis();
   post(sameDay);
   context.postId = POST;

@@ -571,10 +571,38 @@ function render(p: PreviewResp) {
   renderDocket(p);
 }
 
+// ── the card measures itself ─────────────────────────────────────────────────────────────────
+// CSS sizes the card to its content wherever the slot allows, and that fixed the case the owner
+// photographed. But the slot is the client's to choose and the fonts are the device's, and the
+// harness has twice been wrong about both - so the card also checks, after it has rendered, whether
+// `.brief` actually holds what is in it. If not, it drops the least important element WHOLE, one
+// step at a time, until it fits: the hook, then the words under the glyphs, then the glyph row.
+// Text cut in half behind a rule is the failure being prevented; a shorter card is not a failure.
+function fitBrief(): void {
+  const card = document.getElementById("card");
+  const brief = document.getElementById("brief");
+  if (!card || !brief) return;
+  card.classList.remove("fit-1", "fit-2", "fit-3");
+  for (const step of ["fit-1", "fit-2", "fit-3"]) {
+    if (brief.scrollHeight <= brief.clientHeight + 1) return;
+    card.classList.add(step);
+  }
+}
+let fitQueued = false;
+function queueFit(): void {
+  if (fitQueued) return;
+  fitQueued = true;
+  requestAnimationFrame(() => { fitQueued = false; fitBrief(); });
+}
+window.addEventListener("resize", queueFit);
+// Web fonts and colour-emoji glyphs can land after first paint and change every line height.
+document.fonts?.ready?.then(queueFit).catch(() => {});
+
 (async () => {
   try {
     const res = await fetch("/api/preview");
     if (!res.ok) return;                       // neutral state stays - never invent social proof
     render((await res.json()) as PreviewResp);
+    queueFit();
   } catch { /* offline: the Play button still works */ }
 })();

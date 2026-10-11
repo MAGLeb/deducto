@@ -731,7 +731,7 @@ type LbScope = "case" | "week" | "streak" | "alltime";
 const SCOPE_EMPTY: Record<LbScope, string> = {
   case: "Nobody has closed this case yet - be the first name on it.",
   week: "No points on this week's board yet.",
-  streak: "No runs going yet - close two cases in a row, each on the day it ran, to start one.",
+  streak: "No runs going yet - close two cases in a row, each within 24 hours of it going out, to start one.",
   alltime: "The all-time board opens with the first recorded solve.",
 };
 
@@ -823,7 +823,7 @@ function paintLedger(t: LedgerTargets, scope: LbScope, view: BoardView | null) {
   if (youOnScreen(list)) $(t.you).setAttribute("hidden", "");
   else {
     renderYou($(t.you), view.you, view.unit, view.total,
-      scope === "streak" ? "Close two cases in a row, each on its own day, to start a streak."
+      scope === "streak" ? "Close two cases in a row, each within 24 hours of it going out, to start a streak."
                          : "Close this case to enter the standings.");
   }
   // Counted after the trim: the note says how much of the board is on screen, so it has to count
@@ -1267,7 +1267,7 @@ function renderRanks(rs: RankState, box: HTMLElement = $("r-ranks")) {
     const [emoji, name] = rankParts(r.label);
     const li = el("li", "rk");
     li.dataset.state = i < now ? "past" : i === now ? "now" : "future";
-    li.title = `${name} - ${r.min} ${r.min === 1 ? "case" : "cases"} in a row, each on its own day`;
+    li.title = `${name} - ${r.min} ${r.min === 1 ? "case" : "cases"} in a row, each within 24 hours of going out`;
     li.append(el("span", "rk-e", emoji), el("span", "rk-d", String(r.min)));
     rail.appendChild(li);
   });
