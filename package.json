@@ -6,7 +6,7 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "build:bank": "tsx scripts/build-bank.ts 160",
+    "build:bank": "tsx scripts/build-bank.ts 1186 --append",
     "check:solvability": "tsx scripts/check-solvability.ts",
     "build:client": "cd src/client && vite build",
     "build:server": "cd src/server && vite build",

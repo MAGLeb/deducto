@@ -8,6 +8,7 @@
 import { navigateTo, requestExpandedMode } from "@devvit/web/client";
 import { paintTier, tierTechnique, tierWord } from "./tiers.js";
 import { ask } from "./handoff.js";
+import { paintSeason } from "./season.js";
 
 // ── the payload is grouped by WORLD, and so is the card (docs/11-stats-ia.md §1/R3) ──────────────
 //   `case` = ① this case · `you` = ③ the player, all time · `next` = ② the series
@@ -73,6 +74,9 @@ export interface PreviewResp {
     // permalink, so the archive card can hand a reader straight into the case they can play.
     live: { number: number; tier: "tutorial" | "green" | "yellow" | "red"; url: string } | null;
   };
+  // The holiday this case belongs to (src/shared/seasons.ts), or null. Optional because the
+  // fixture payloads and older servers predate it.
+  season?: string | null;
 }
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -564,11 +568,21 @@ function render(p: PreviewResp) {
     setCta("Continue");
   } else {
     // "~3 min" - a context-free reader took the tilde for a "<" and read it as a promise that
-    // the case takes under three minutes. It is an estimate, so it says so in a word.
-    setCta("Open the case file", "about 3 min");
+    // the case takes under three minutes. It is an estimate, so it says so in a word. Three minutes
+    // is what the live sub's 🟢 and 🟡 measured; a 🔴 takes three to four what-ifs on the hint
+    // walk, each one a chain held in the head, so promising it in three would be the wrong promise.
+    setCta("Open the case file", p.case.tier === "red" ? "about 10 min" : "about 3 min");
   }
 
   renderDocket(p);
+  // The card trims itself before it is decorated: the snow's holes are cut round the words it
+  // keeps, and the lights come on once, not again a frame later for the trimmed card.
+  fitBrief();
+  // Last, because the garland is sized to the room above the card's text and ends at its stamp:
+  // both are measured, so everything that can move them has to be in place first.
+  // The desk round the card first: where it shows a band over the card, the lights hang there.
+  paintSeason(document.querySelector<HTMLElement>(".splash")!, p.season, "desk");
+  paintSeason($("card"), p.season, "cover");
 }
 
 // ── the card measures itself ─────────────────────────────────────────────────────────────────

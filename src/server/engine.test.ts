@@ -6,9 +6,9 @@
 //     has nothing left to give and the ladder used to go silent (bankWallSweep, over all 160 cases).
 // Run: npx tsx src/server/engine.test.ts
 import type { Cats, Clue, Solution } from "../shared/types.js";
-import { freshGrid, type GridState, type PuzzleCtx } from "../shared/status.js";
+import { candSet, freshGrid, type GridState, type PuzzleCtx } from "../shared/status.js";
 import {
-  Puzzle, classify, generate, adviseOnGrid, GREEN, YELLOW, RED,
+  Puzzle, Grid, classify, generate, adviseOnGrid, GREEN, YELLOW, RED,
   DEFAULT_SUS, DEFAULT_CATS, RNG,
 } from "./engine.js";
 import BANK from "./bank.json";
@@ -128,16 +128,17 @@ function wallGrid(pz: Puzzle, ctx: PuzzleCtx): GridState {
   return g;
 }
 
-// The same wall, over the whole shipped bank. Two promises, both regressions waiting to happen:
+// The same wall, over the whole shipped bank. Three promises, all regressions waiting to happen:
 //   * a 🟢/tutorial case is finished by the board alone, so its wall IS the solution ("done");
-//   * on 🟡 the ladder stays useful past the wall - and never points at the true answer.
-// 99 of 100 is the measured ceiling of the size-1-then-2-then-3 search; the last case needs four
-// clues held at once and is answered "stuck", which is still true of it. Pinned as a number so a
-// change to the search shows up here as a number rather than as a shrug.
+//   * on 🟡 the ladder stays useful past the wall - and never points at the true answer;
+//   * on 🔴 the wall is where the what-if rung starts, and it too names an open chip that is out.
+// The size-1-then-2-then-3 cross search answers all but one of the original 100 🟡 - that one needs
+// four clues held at once - and the what-if rung (supposeAdvice) now answers it, so every 🟡 wall
+// gets a move. Pinned as "all of them" so a change to either search shows up here as a number.
 function bankWallSweep(): number {
   const bank = BANK as unknown as
     { tier: string; suspects: string[]; objectTokens: string[]; clues: Clue[]; solution: Solution }[];
-  let bad = 0, yellow = 0, answered = 0, pairs = 0, unsound = 0, notOpen = 0, worstMs = 0;
+  let bad = 0, yellow = 0, answered = 0, pairs = 0, unsound = 0, notOpen = 0, worstMs = 0, reds = 0, redBad = 0;
   for (const e of bank) {
     const cats = { flair: FL, time: TM, object: e.objectTokens } as Cats;
     const pz = new Puzzle(e.suspects, cats, e.clues, e.solution);
@@ -146,21 +147,168 @@ function bankWallSweep(): number {
     const t0 = performance.now();
     const a = adviseOnGrid(pz, ctx, g);
     worstMs = Math.max(worstMs, performance.now() - t0);
+    if (e.tier === "red") {
+      reds++;
+      if (a.kind !== "cross" && a.kind !== "suppose") { redBad++; continue; }
+      if (e.solution[a.suspect!][a.cat!] === a.value) unsound++;
+      if (g[a.cat!][a.suspect!][a.value!] !== 0) notOpen++;
+      continue;
+    }
     if (e.tier !== "yellow") { if (a.kind !== "done") bad++; continue; }
     yellow++;
-    if (a.kind !== "cross") continue;
+    if (a.kind !== "cross" && a.kind !== "suppose") continue;
     answered++;
-    if (a.clues.length > 1) pairs++;
+    if (a.kind === "cross" && a.clues.length > 1) pairs++;
     if (e.solution[a.suspect!][a.cat!] === a.value) unsound++;
     if (g[a.cat!][a.suspect!][a.value!] !== 0) notOpen++;
   }
-  const ok = bad === 0 && unsound === 0 && notOpen === 0 && answered >= 99;
+  const ok = bad === 0 && unsound === 0 && notOpen === 0 && answered === yellow && redBad === 0;
   if (!ok) bad++;
   console.log(
     `[${ok ? "OK" : "FAIL"}] bank at the WEAK wall: ${answered}/${yellow} 🟡 boards still get a move` +
-    ` (${pairs} of them need more than one clue) · never the true value: ${unsound === 0}` +
-    ` · always an open chip: ${notOpen === 0} · 🟢/tutorial finish on the board: ${bad === 0}` +
-    ` · worst ${worstMs.toFixed(1)} ms`,
+    ` (${pairs} of them need more than one clue) · ${reds - redBad}/${reds} 🔴 get a what-if or a cross` +
+    ` · never the true value: ${unsound === 0} · always an open chip: ${notOpen === 0}` +
+    ` · 🟢/tutorial finish on the board: ${bad === 0} · worst ${worstMs.toFixed(1)} ms`,
+  );
+  return ok ? 0 : 1;
+}
+
+/** The board after a player has also taken every crossing-out the 4×3 grid then allows. */
+function wallFrom(pz: Puzzle, ctx: PuzzleCtx, g: GridState): GridState {
+  const poss = pz.freshPoss();
+  for (const c of ctx.catIds) for (const s of ctx.suspects) poss[c][s] = new Set(candSet(ctx, g, c, s));
+  pz.propagate(poss, pz.clues);
+  const out = freshGrid(ctx);
+  for (const c of ctx.catIds) for (const s of ctx.suspects)
+    for (const v of ctx.cats[c]) out[c][s][v] = poss[c][s].has(v) ? 0 : 1;
+  return out;
+}
+
+// 🔴 end to end: a player who presses "What it rules out" every time the board runs dry, and does
+// what it says, must reach the answer - the ladder never stuck, never naming the true value, and the
+// last candidate left in every cell the solution's. Twelve 🔴 spread over the bank by default (a
+// walk is tens of hint calls); RED_WALK=all walks every one.
+function redWalkSweep(): number {
+  const bank = BANK as unknown as
+    { tier: string; suspects: string[]; objectTokens: string[]; clues: Clue[]; solution: Solution }[];
+  const reds = bank.filter((e) => e.tier === "red");
+  if (!reds.length) { console.log("[OK] 🔴 hint walk: no 🔴 in the bank"); return 0; }
+  const every = process.env.RED_WALK === "all" ? 1 : Math.max(1, Math.ceil(reds.length / 12));
+  const sample = reds.filter((_, k) => k % every === 0);
+  let fell = 0, stuck = 0, wrong = 0, whatIfs = 0, steps = 0, worstMs = 0, noWhatIf = 0;
+  for (const e of sample) {
+    const before = whatIfs;
+    const cats = { flair: FL, time: TM, object: e.objectTokens } as Cats;
+    const pz = new Puzzle(e.suspects, cats, e.clues, e.solution);
+    const ctx = ctxOf(pz);
+    let g = wallGrid(pz, ctx);
+    for (let k = 0; k < 60; k++) {
+      const t0 = performance.now();
+      const a = adviseOnGrid(pz, ctx, g);
+      worstMs = Math.max(worstMs, performance.now() - t0);
+      if (a.kind === "done") {
+        const right = ctx.catIds.every((c) => ctx.suspects.every((s) => {
+          const left = candSet(ctx, g, c, s);
+          return left.length === 1 && left[0] === e.solution[s][c];
+        }));
+        if (right) fell++; else wrong++;
+        break;
+      }
+      if ((a.kind === "move" || a.kind === "cross" || a.kind === "suppose") && a.cat && a.suspect && a.value) {
+        if (e.solution[a.suspect][a.cat] === a.value) { wrong++; break; }
+        if (a.kind === "suppose") whatIfs++;
+        g[a.cat][a.suspect][a.value] = 1;
+        g = wallFrom(pz, ctx, g);
+        steps++;
+        continue;
+      }
+      stuck++;
+      break;
+    }
+    // a 🔴 the free rungs finish without one what-if is a 🟡 in disguise (forcedWithoutWhatIf)
+    if (whatIfs === before) noWhatIf++;
+  }
+  const ok = fell === sample.length && stuck === 0 && wrong === 0 && noWhatIf === 0;
+  console.log(
+    `[${ok ? "OK" : "FAIL"}] 🔴 hint walk: ${fell}/${sample.length} reach the answer by following rung 2` +
+    ` · stuck ${stuck} · wrong ${wrong} · none without a what-if: ${noWhatIf === 0}` +
+    ` · ${whatIfs} what-ifs in ${steps} steps · worst ${worstMs.toFixed(0)} ms`,
+  );
+  return ok ? 0 : 1;
+}
+
+// The walk above closes the board under the WEAK model after every step, which is not what a
+// player does: they cross out the one chip the hint names and nothing else, so a value pinned in one
+// row stays open in the others until they notice. On such a board the what-if rung once credited
+// "clue 1" with a chip the marks alone already killed - true elimination, false reason - in 182 of
+// 362 🔴 at their first what-if. This walk keeps the board exactly as the hints leave it, and every
+// what-if on it must be one the marks alone do not settle, which its named clues settle, and in
+// which each named clue is needed.
+function marksOf(gr: Grid, ctx: PuzzleCtx, g: GridState): Map<string, number> {
+  const rel = new Map<string, number>();
+  for (const c of ctx.catIds)
+    for (const s of ctx.suspects) {
+      const cand = candSet(ctx, g, c, s);
+      for (const v of ctx.cats[c]) if (!cand.includes(v)) gr.setrel(rel, ["suspect", s], [c, v], -1);
+      if (cand.length === 1) gr.setrel(rel, ["suspect", s], [c, cand[0]], 1);
+    }
+  return rel;
+}
+// It also has to END the way the screen does: the ladder settles on the marks closed under singles,
+// so it used to say "done" over a board with chips still open - every 🟢 and 🟡 walk did. It now
+// tidies those up a chip at a time ("tidy"), and "done" must arrive with every cell down to one
+// chip, the right one.
+function playerWalkSweep(tier: string, want: number): number {
+  const bank = BANK as unknown as
+    { tier: string; suspects: string[]; objectTokens: string[]; clues: Clue[]; solution: Solution }[];
+  const reds = bank.filter((e) => e.tier === tier);
+  if (!reds.length) return 0;
+  const every = process.env.RED_WALK === "all" && tier === "red" ? 1 : Math.max(1, Math.ceil(reds.length / want));
+  const sample = reds.filter((_, k) => k % every === 0);
+  let fell = 0, whatIfs = 0, falseReason = 0, notNeeded = 0, wrong = 0, stuck = 0, tidies = 0, openAtDone = 0;
+  let tierBroken = 0; // a 🟢/🟡 walk handed a what-if, or a 🔴 walk that never needed one
+  for (const e of sample) {
+    const cats = { flair: FL, time: TM, object: e.objectTokens } as Cats;
+    const pz = new Puzzle(e.suspects, cats, e.clues, e.solution);
+    const ctx = ctxOf(pz);
+    const gr = new Grid(pz);
+    const g = freshGrid(ctx);
+    const before = whatIfs;
+    for (let k = 0; k < 120; k++) {
+      const a = adviseOnGrid(pz, ctx, g);
+      if (a.kind === "done") {
+        const right = ctx.catIds.every((c) => ctx.suspects.every((s) => {
+          const left = candSet(ctx, g, c, s);
+          return left.length === 1 && left[0] === e.solution[s][c];
+        }));
+        if (right) fell++; else openAtDone++;
+        break;
+      }
+      if (!((a.kind === "move" || a.kind === "cross" || a.kind === "suppose" || a.kind === "tidy") && a.cat && a.suspect && a.value)) { stuck++; break; }
+      if (e.solution[a.suspect][a.cat] === a.value) { wrong++; break; }
+      if (a.kind === "tidy") tidies++;
+      if (a.kind === "suppose") {
+        whatIfs++;
+        const marks = marksOf(gr, ctx, g);
+        const breaks = (cl: Clue[]) => {
+          const t = new Map(marks);
+          return gr.setrel(t, ["suspect", a.suspect], [a.cat, a.value!], 1) === "conflict" || !gr.propagate(t, cl);
+        };
+        const named = (a.clues ?? []).map((n) => e.clues[n - 1]);
+        if (breaks([]) || !breaks(a.clues ? named : e.clues)) falseReason++;
+        else if (a.clues?.some((n) => breaks(a.clues!.filter((x) => x !== n).map((x) => e.clues[x - 1])))) notNeeded++;
+      }
+      g[a.cat][a.suspect][a.value] = 1;
+    }
+    if (tier === "red" ? whatIfs === before : whatIfs > before) tierBroken++;
+  }
+  const ok = fell === sample.length && falseReason === 0 && notNeeded === 0 && wrong === 0 && stuck === 0 &&
+    openAtDone === 0 && tierBroken === 0;
+  console.log(
+    `[${ok ? "OK" : "FAIL"}] ${tier} walk as a player plays it (one chip a hint, nothing else): ` +
+    `${fell}/${sample.length} end solved on screen · "done" over an open board ${openAtDone} · ${tidies} tidy-ups · ` +
+    `${whatIfs} what-ifs · ${tier === "red" ? "a case with none" : "a case with any"} ${tierBroken} · ` +
+    `false reason ${falseReason} · a named clue not needed ${notNeeded} · wrong ${wrong} · stuck ${stuck}`,
   );
   return ok ? 0 : 1;
 }
@@ -205,6 +353,10 @@ function adviceChecks(): number {
       `: cross out ${atWall.value} for ${atWall.suspect}`);
   }
   bad += bankWallSweep();
+  bad += redWalkSweep();
+  bad += playerWalkSweep("red", 24);
+  bad += playerWalkSweep("yellow", 12);
+  bad += playerWalkSweep("green", 12);
 
   // A board filled in with the right answer has nothing left to advise.
   const ctx1 = ctxOf(CASE1);

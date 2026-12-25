@@ -58,8 +58,8 @@ const TIERS: Record<string, TierBadge> = {
   },
   red: {
     mark: "Hard", scale: "Level 3 of 3", label: "Hard", rank: 3,
-    technique: "The clues may not force every cell - a guess can be needed.",
-    hint: "Hard - level 3 of 3: the clues may not force every cell, so a guess can be needed",
+    technique: "One answer, but not every step is forced: you suppose a value and see what breaks.",
+    hint: "Hard - level 3 of 3: one answer, but some steps need a what-if - suppose a value and see what breaks",
   },
 };
 

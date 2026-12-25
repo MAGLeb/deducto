@@ -7,6 +7,7 @@ import express from "express";
 import type { Clue, Solution } from "../shared/types.js";
 import { effectiveValue, effectiveCount, type GridState, type PuzzleCtx } from "../shared/status.js";
 import { FLAIR_TOKENS, TIME_TOKENS, THEME_BY_ID } from "../shared/themes.js";
+import { seasonFor } from "../shared/seasons.js";
 import { Puzzle, adviseOnGrid, gridFits, type Advice } from "./engine.js";
 import {
   leaderboardRouter, writeSolve, readBoard, currentDay, LAST_DAY_KEY, dayKey, closedFresh,
@@ -65,14 +66,27 @@ const VOTE_MIN_LEAD = 0.10; // leader must beat the runner-up by ≥10 points
 // warm-up lane's tier, not a difficulty a daily post is allowed to land on. Empty tiers drop out,
 // so MAX_LEVEL sizes itself - dropping 🔴 into the bank makes it a real third step for free.
 const DAILY_TIERS: Tier[] = ["green", "yellow", "red"];
+// The tail a post title carries off the default tier. The SAME words as the tier stamp on the case
+// (src/client/tiers.ts): yellow used to be titled "hard mode" while its stamp said MEDIUM, and the
+// owner read that as the stamp being stuck (2026-12-23). One ladder, one vocabulary.
 const TIER_LABEL: Record<Tier, string> = {
-  tutorial: "warm-up", green: "daily deduction", yellow: "hard mode", red: "hardcore",
+  tutorial: "warm-up", green: "easy", yellow: "medium", red: "hard",
 };
 
+// Holiday cases (a theme with a `season`) are kept out of the regular buckets entirely: they are
+// served only inside their season's window, where they are preferred, and never on an ordinary day.
+const seasonOfEntry = (e: BankEntry): string | null => THEME_BY_ID[e.themeId]?.season ?? null;
 const BY_TIER = new Map<Tier, number[]>();
+const SEASON_BY_TIER = new Map<string, Map<Tier, number[]>>();
 BANK.forEach((e, i) => {
-  const b = BY_TIER.get(e.tier);
-  if (b) b.push(i); else BY_TIER.set(e.tier, [i]);
+  const season = seasonOfEntry(e);
+  let into = BY_TIER;
+  if (season) {
+    into = SEASON_BY_TIER.get(season) ?? new Map<Tier, number[]>();
+    SEASON_BY_TIER.set(season, into);
+  }
+  const b = into.get(e.tier);
+  if (b) b.push(i); else into.set(e.tier, [i]);
 });
 
 const LEVEL_TIERS: Tier[] = DAILY_TIERS.filter((t) => (BY_TIER.get(t)?.length ?? 0) > 0);
@@ -122,6 +136,12 @@ function bucketFor(idxs: number[]): number[] {
   return [...batches.keys()].sort((a, b) => a - b).flatMap((b) => spreadByTheme(batches.get(b)!));
 }
 const LEVEL_BUCKETS: number[][] = LEVEL_TIERS.map((t) => bucketFor(BY_TIER.get(t)!));
+// season -> one bucket per LEVEL (same index as LEVEL_BUCKETS); a level the season has no cases for
+// is an empty bucket, and the pick then falls through to the regular one.
+const SEASON_BUCKETS = new Map<string, number[][]>(
+  [...SEASON_BY_TIER.entries()].map(([season, byTier]) =>
+    [season, LEVEL_TIERS.map((t) => bucketFor(byTier.get(t) ?? []))]),
+);
 const MAX_LEVEL = Math.max(0, LEVEL_BUCKETS.length - 1);
 const LEVEL_LABELS = LEVEL_TIERS.map((t) => TIER_LABEL[t]);
 
@@ -206,11 +226,10 @@ async function nextLevelState(postId: string, tally: Record<VoteChoice, number>)
   const level = Math.max(MIN_LEVEL, Math.min(MAX_LEVEL, await resolveLevel()));
   const voted = levelFromVote(level, tally);
   // The same dice createDailyPost will read, so the tier named for tomorrow is the tier that ships.
-  // `moved` stays the VOTE's word: a hard day is not the sub having moved anything, and saying
+  // `moved` stays the VOTE's word: a random step is not the sub having moved anything, and saying
   // "the vote is sending it up" about dice would be a claim about people that nobody made.
   const nextN = (Number((await redis.get("bank:cursor")) ?? 0) || 0) + 1;
-  const ships = voteVerdict(tally) === null && voted === DEFAULT_LEVEL && hardDay(nextN) && MAX_LEVEL > DEFAULT_LEVEL
-    ? DEFAULT_LEVEL + 1 : voted;
+  const ships = voteVerdict(tally) === null ? stepLevel(nextN, voted) : voted;
   return {
     tier: LEVEL_TIERS[ships] ?? LEVEL_TIERS[0],
     moved: voted > level ? "up" : voted < level ? "down" : null,
@@ -452,7 +471,17 @@ function publicPuzzle(entry: BankEntry, idx: number, day: string) {
     title: theme?.title ?? "Case", legend: theme?.legend ?? "",
     suspects: entry.suspects, objectTokens: entry.objectTokens, clues: entry.clues,
     day,
+    season: postSeason(),
   };
+}
+
+/** The holiday this post's case belongs to - the decor it wears for good. The decor is the case's,
+    not the calendar's: a holiday's own case wears its lights wherever and whenever it is opened,
+    and an ordinary case wears none, even one published inside a window. The owner (2026-12-24),
+    seeing every case on the sub turn festive at once: «только они будут новогодние, а остальные
+    останутся в старом стиле». */
+function postSeason(): string | null {
+  return seasonOfEntry(BANK[bankIndexForPost()]);
 }
 
 async function voteTally(postId: string): Promise<Record<VoteChoice, number>> {
@@ -713,6 +742,7 @@ router.get("/api/preview", async (_req, res) => {
       // thing left on the card a reader can act on, and it carries the permalink to get there.
       live,
     },
+    season: postSeason(),
   });
 });
 
@@ -787,6 +817,9 @@ function publicAdvice(step: number, a: Advice): Advice {
   if (step >= 2) return a;
   if (a.kind === "move") return { kind: "move", clue: a.clue };
   if (a.kind === "cross") return { kind: "cross", clues: a.clues, via: a.via, viaCat: a.viaCat };
+  // 🔴: step 1 names the cell to make the what-if in; the value and the clues it breaks are step 2.
+  if (a.kind === "suppose") return { kind: "suppose", suspect: a.suspect, cat: a.cat };
+  if (a.kind === "tidy") return { kind: "tidy" };
   return a;
 }
 
@@ -1200,7 +1233,30 @@ async function liveEpilogue(e: EpilogueData | null): Promise<EpilogueData | null
 // never been published (`lt:served`, seeded once from the posts themselves - see caselog.ts). The
 // claim is an hSetNX, so two publishes racing for one case cannot both win it. Only when EVERY case
 // of the level has gone out does it repeat, and it says so in the log rather than quietly looping.
-async function pickCase(level: number, n: number): Promise<number> {
+async function pickCase(level: number, n: number, date: string): Promise<number> {
+  // Inside a holiday window the season's own cases go first, in their bucket's order. Only when the
+  // season has nothing left at this level does the day fall through to the regular bucket.
+  // Not in a subreddit's first week (the rule stepLevel() keeps too): a newcomer's first cases are
+  // the first batch's ramp, and the holiday greens were cut harder than it - median 44 against 28.
+  const season = n > FIRST_WEEK ? seasonFor(date) : null;
+  const own = season ? SEASON_BUCKETS.get(season)?.[level] ?? [] : [];
+  if (own.length) {
+    const served = await redis.hGetAll(SERVED_KEY);
+    // A dated pack (its story names the day) is first choice on its days and never goes out on
+    // any other; the rest of the season fills every other day. The day is the case's own date,
+    // the one that goes into postData, so the pack and the post can never name different days.
+    const md = date.slice(5, 10);
+    const days = (i: number) => THEME_BY_ID[BANK[i].themeId]?.days;
+    const order = [
+      ...own.filter((i) => days(i)?.includes(md)),
+      ...own.filter((i) => !days(i)),
+    ];
+    for (const idx of order) {
+      if (served[String(idx)] !== undefined) continue;
+      if ((await redis.hSetNX(SERVED_KEY, String(idx), String(n))) === 1) return idx;
+    }
+    console.log(`[bank] season ${season} level ${level}: no holiday case left for ${md}, using the regular bank`);
+  }
   const bucket = LEVEL_BUCKETS[level] ?? LEVEL_BUCKETS[0] ?? WARMUP_POOL;
   const cursorKey = `lt:bucketCursor:${level}`;
   const start = Number((await redis.get(cursorKey)) ?? 0) || 0;
@@ -1230,22 +1286,36 @@ async function servedFromCursors(): Promise<number[]> {
   return out;
 }
 
-// ── a hard day, sometimes, when nobody decided ────────────────────────────────────────────────
+// ── a step, sometimes, when nobody decided ──────────────────────────────────────────────────
 // Owner (2026-09-25): "люди мало голосуют ... если не проголосовали, пусть иногда случайно
-// попадаются сложная". So when the previous case's vote decided nothing, the next case is hard mode
-// about one day in HARD_EVERY. The dice are a hash of the CASE NUMBER rather than Math.random, for
-// one reason: the feed card and the result sheet announce the next case's level in advance, and a
-// random draw at publish time would make that announcement a guess. Keyed on the number, the server
-// knows today what tomorrow will be, and everything it prints about it stays true.
-const HARD_EVERY = 7;
-function hardDay(n: number): boolean {
-  // Never in a subreddit's first week. The dice put case #1 on a hard day, which on a fresh install
-  // is a newcomer's FIRST case being hard mode - the worst first impression this app can make, and
-  // exactly the drop-off decision 42 moved the default to green to stop.
-  if (n <= HARD_EVERY) return false;
+// попадаются сложная". And on 2026-12-23, with a real hard level on the ladder, both ways: «переход,
+// если никто не проголосовал, тоже рабочий должен быть. Рандомность какая-то должна быть туда-сюда».
+// So when the previous case's vote decided nothing, about one day in STEP_EVERY goes one level up
+// and about one in STEP_EVERY one level down - each only where the ladder has a rung to step to, so
+// the default level only ever steps up and the top only ever steps down. One-off: `level` is what
+// persists, the step is only what goes out that day.
+//
+// The dice are a hash of the CASE NUMBER rather than Math.random, for one reason: the feed card and
+// the result sheet announce the next case's level in advance, and a random draw at publish time
+// would make that announcement a guess. Keyed on the number, the server knows today what tomorrow
+// will be, and everything it prints about it stays true. Residue 0 is the up-step the dice have
+// always meant, so every day already forecast as a step up still is one.
+const STEP_EVERY = 7;
+const FIRST_WEEK = 7;
+function stepDice(n: number): number {
   let h = 2166136261;
   for (const ch of `deducto:hard:${n}`) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); }
-  return ((h >>> 0) % HARD_EVERY) === 0;
+  return (h >>> 0) % STEP_EVERY;
+}
+/** The level a case serves when the vote decided nothing, from the level the sub sits on. */
+function stepLevel(n: number, level: number): number {
+  const d = stepDice(n);
+  // Never up in a subreddit's first week. The dice put case #1 on an up-step, which on a fresh
+  // install is a newcomer's FIRST case being a level up - the worst first impression this app can
+  // make, and exactly the drop-off decision 42 moved the default to green to stop.
+  if (d === 0 && n > FIRST_WEEK && level < MAX_LEVEL) return level + 1;
+  if (d === 1 && level > MIN_LEVEL) return level - 1;
+  return level;
 }
 
 async function createDailyPost() {
@@ -1264,15 +1334,14 @@ async function createDailyPost() {
   await redis.set(LEVEL_KEY, String(level));
   await redis.set(LEVEL_BASE_KEY, String(DEFAULT_LEVEL)); // the default this value descends from
 
-  // The case number is drawn FIRST, because it is what the hard-day dice read - see hardDay().
+  // The case number is drawn FIRST, because it is what the step dice read - see stepLevel().
   const n = await redis.incrBy("bank:cursor", 1); // monotonic case number
-  // A hard day: nobody decided the level, it is sitting at the default, and the dice for this case
-  // number say so. One-off - `level` is what persists, `serveLevel` is only what goes out today.
-  const serveLevel = !decided && level === DEFAULT_LEVEL && hardDay(n) && MAX_LEVEL > DEFAULT_LEVEL
-    ? DEFAULT_LEVEL + 1 : level;
+  // A step day: nobody decided the level, and the dice for this case number move it one rung up or
+  // down. One-off - `level` is what persists, `serveLevel` is only what goes out today.
+  const serveLevel = decided ? level : stepLevel(n, level);
   await seedServed(servedFromCursors);
-  const idx = await pickCase(serveLevel, n);
   const date = new Date().toISOString().slice(0, 10);
+  const idx = await pickCase(serveLevel, n, date);
   const entry = BANK[idx];
   const theme = THEME_BY_ID[entry.themeId];
   // The date is what keeps a daily series out of the "identical repost" filter (r/xpuzzle posts
@@ -1296,7 +1365,7 @@ async function createDailyPost() {
   // post itself. Queued from HERE rather than from the scheduler, so a case published by hand from
   // the mod menu gets its epilogue on exactly the same terms as one published automatically.
   await scheduleClose(post.id, n);
-  return { post, n, level: serveLevel, tier: entry.tier, date, hard: serveLevel !== level };
+  return { post, n, level: serveLevel, tier: entry.tier, date, stepped: serveLevel !== level };
 }
 
 // Devvit Redis cannot list keys, so a post we never wrote down is a post the funnel can never find
@@ -1312,7 +1381,7 @@ async function registerPost(postId: string): Promise<void> {
 // the difficulty was only visible by opening the post. One clause is the whole difference.
 router.post("/internal/menu/create-post", async (_req, res) => {
   const previousDay = await redis.get(LAST_DAY_KEY);
-  const { post, n, level, tier, date, hard } = await createDailyPost();
+  const { post, n, level, tier, date, stepped } = await createDailyPost();
   // A day holds ONE scored result per player (writeSolve keeps their best close of the day), so a
   // second case on the same date does not double anyone's points and does not get its own board.
   // Publishing has no same-day guard - README calls that a known gap - and it has already happened
@@ -1321,7 +1390,7 @@ router.post("/internal/menu/create-post", async (_req, res) => {
   res.json({
     navigateTo: post.url,
     showToast: `Case #${n} published · ${tier} · level ${level}` +
-      (hard ? " (a random hard day - nobody voted)"
+      (stepped ? ` (a random ${LEVEL_LABELS[level] ?? "other"} day - nobody voted)`
         : level === DEFAULT_LEVEL ? " (the default)" : " (moved here by the vote)") +
       (sameDay
         ? ` · ⚠ second case on ${date}: the day already has a board, so each player is still scored once for the day (their fastest close) and this case adds no points to anyone who already solved today.`
@@ -1485,9 +1554,11 @@ router.post("/internal/scheduler/case-stats", async (_req, res) => {
       ? { tier: BANK[i].tier, score: BANK[i].score ?? 0, clues: BANK[i].clues.length } : null;
     const remaining = async () => {
       const served = await redis.hGetAll(SERVED_KEY);
-      return "unplayed left: " + LEVEL_TIERS.map((t, l) =>
-        `${t} ${LEVEL_BUCKETS[l].filter((i) => served[String(i)] === undefined).length}/${LEVEL_BUCKETS[l].length}`)
-        .join(" · ");
+      const left = (b: number[]) => `${b.filter((i) => served[String(i)] === undefined).length}/${b.length}`;
+      const seasons = [...SEASON_BUCKETS.entries()].map(([season, buckets]) =>
+        ` · ${season}: ` + LEVEL_TIERS.map((t, l) => `${t} ${left(buckets[l])}`).join(" "));
+      return "unplayed left: " + LEVEL_TIERS.map((t, l) => `${t} ${left(LEVEL_BUCKETS[l])}`).join(" · ") +
+        seasons.join("");
     };
     console.log(`[cases] ${await maybeDumpStats(info, servedFromCursors, remaining)}`);
   } catch (e) {

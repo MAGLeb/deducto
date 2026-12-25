@@ -11,6 +11,7 @@
    leaderboard - is achromatic by construction. */
 @import "./base.css";
 @import "./ledger.css";
+@import "./season.css";
 
 body { display: block; }
 /* One screen at a time. Everything is off by default so adding a view can never leave two on. */
@@ -992,9 +993,11 @@ table.rows { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
 @media (max-width: 719px) {
   .casebar { gap: var(--sp-2); padding: 6px var(--sp-2) 0; }
   .case-title { font-size: var(--fs-base); }
-  /* one component, two placements: on a phone the meters become a recessed strip of their own */
+  /* one component, two placements: on a phone the meters become a recessed strip of their own.
+     Full bleed: the strip reaches past the bar's 8px padding on both sides, so its basis is the
+     row PLUS those 16px - at a bare 100% it stopped 16px short of the right edge (owner, 2026-12-24) */
   .hud {
-    flex-basis: 100%; margin: 6px -8px 0; padding: 3px var(--sp-2);
+    flex-basis: calc(100% + 2 * var(--sp-2)); margin: 6px calc(-1 * var(--sp-2)) 0; padding: 3px var(--sp-2);
     background: var(--groove); border-top: 1px solid var(--rule);
     justify-content: space-between; gap: var(--sp-2);
   }

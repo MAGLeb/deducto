@@ -10,10 +10,14 @@
 // 69 of 100 yellow cases at 0/12. That measurement is why the daily default dropped to 🟢
 // (decision #42 in docs/09-design-decisions.md).
 //
+// 🔴 makes a promise of its own, the opposite way round: the grid alone must NOT finish it (else it
+// is a 🟡 under a red stamp), and one level of "suppose this, see what breaks" from an empty board
+// must (else it asks for a guess two deep, which nobody does in their head). Both are checked here.
+//
 // Run: npx tsx scripts/check-solvability.ts   (npm run check:solvability)
-// Exits non-zero if any tutorial/green case fails to reach 12/12.
+// Exits non-zero if any tutorial/green case fails to reach 12/12, or any 🔴 breaks its promise.
 import type { Clue, Solution } from "../src/shared/types.js";
-import { Puzzle } from "../src/server/engine.js";
+import { Grid, Puzzle, forcedWithoutWhatIf, oneLevelSolvable } from "../src/server/engine.js";
 import { FLAIR_TOKENS, TIME_TOKENS } from "../src/shared/themes.js";
 import bank from "../src/server/bank.json";
 
@@ -74,9 +78,29 @@ const broken = rows.filter((r) => r.cells < 0);
 for (const r of broken) console.log(`[FAIL] #${r.i} (${r.tier}): WEAK propagation hits a contradiction`);
 fails += broken.length;
 
+// 🔴: one answer, the grid stalls - and so do the board and the grid taken in turns - and one
+// what-if level finishes it.
+const reds = BANK.map((e, i) => ({ e, i })).filter((r) => r.e.tier === "red");
+if (reds.length) {
+  let redBad = 0;
+  for (const { e, i } of reds) {
+    const pz = new Puzzle(e.suspects, { flair: [...FLAIR_TOKENS], time: [...TIME_TOKENS], object: e.objectTokens }, e.clues, e.solution);
+    const unique = pz.count(e.clues)[0] === 1;
+    const gridDone = new Grid(pz).grid_forced(e.clues);
+    const noWhatIf = forcedWithoutWhatIf(pz, e.clues);
+    const oneLevel = oneLevelSolvable(pz, e.clues);
+    if (unique && !gridDone && !noWhatIf && oneLevel) continue;
+    redBad++;
+    console.log(`  [FAIL] #${i} (red): ${!unique ? "not one answer" : gridDone ? "the grid finishes it - a 🟡" : noWhatIf ? "the board and the grid finish it with no what-if" : "needs a what-if two deep"}`);
+  }
+  console.log(`\nRED (${reds.length}): one answer, nothing finishes it without a what-if, one what-if level does: ${reds.length - redBad}/${reds.length}`);
+  fails += redBad;
+}
+
 console.log(
   fails === 0
-    ? `\nOK ✅ - every ${MUST_BE_FULL.join("/")} case is fully solvable on the board`
+    ? `\nOK ✅ - every ${MUST_BE_FULL.join("/")} case is fully solvable on the board` +
+      (reds.length ? `, and every red needs exactly one what-if level` : "")
     : `\nFAILURES: ${fails} ❌`,
 );
 process.exit(fails ? 1 : 0);

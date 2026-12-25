@@ -6,7 +6,7 @@ import type { Theme } from "./themes.js";
 import { FLAIR, TIME_EMOJI } from "./themes.js";
 
 const cap = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
-// An item is always named glyph-first (`🌾 flour`): the board's chips are glyph-only, so the
+// An item is always named glyph-first (`🥚 egg`): the board's chips are glyph-only, so the
 // clue is the one place a reader learns which picture the word means (dec. 150).
 const itemRef = (theme: Theme, token: string): string => {
   const o = theme.objects[token];
@@ -22,6 +22,8 @@ function phrase(cat: string, val: string, theme: Theme): string {
 }
 
 const isTime = (r: Ref) => r[0] === "time";
+// The verb after a subject phrase: a pair or a set is plural ("the 🧤 gloves were seen").
+const was = (r: Ref, theme: Theme): string => (r[0] === "object" && theme.objects[r[1]]?.plural ? "were" : "was");
 const isFlair = (r: Ref) => r[0] === "flair";
 const isObject = (r: Ref) => r[0] === "object";
 
@@ -37,20 +39,20 @@ export function renderClue(c: Clue, theme: Theme): string {
       if (isTime(c.a) || isTime(c.b)) {
         const timeRef = isTime(c.a) ? c.a : c.b;
         const other = isTime(c.a) ? c.b : c.a;
-        return `${cap(phrase(other[0], other[1], theme))} was seen at ${timeRef[1]}.`;
+        return `${cap(phrase(other[0], other[1], theme))} ${was(other, theme)} seen at ${timeRef[1]}.`;
       }
       // coat + item → "The <item> was carried by the <color> coat."
       if ((isFlair(c.a) && isObject(c.b)) || (isObject(c.a) && isFlair(c.b))) {
         const coat = isFlair(c.a) ? c.a : c.b;
         const obj = isObject(c.a) ? c.a : c.b;
-        return `The ${itemRef(theme, obj[1])} was carried by the ${FLAIR[coat[1]].word} coat.`;
+        return `The ${itemRef(theme, obj[1])} ${was(obj, theme)} carried by the ${FLAIR[coat[1]].word} coat.`;
       }
       return `${cap(phrase(c.a[0], c.a[1], theme))} and ${phrase(c.b[0], c.b[1], theme)} are the same person.`;
     }
     case "nsame":
       return `${cap(phrase(c.a[0], c.a[1], theme))} and ${phrase(c.b[0], c.b[1], theme)} are different people.`;
     case "before":
-      return `${cap(phrase(c.a[0], c.a[1], theme))} was seen before ${phrase(c.b[0], c.b[1], theme)}.`;
+      return `${cap(phrase(c.a[0], c.a[1], theme))} ${was(c.a, theme)} seen before ${phrase(c.b[0], c.b[1], theme)}.`;
   }
 }
 

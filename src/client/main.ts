@@ -17,6 +17,7 @@ import {
 import { forcedMoves } from "./forced.js";
 import { take as takeHandoff } from "./handoff.js";
 import { paintTier, tierWord } from "./tiers.js";
+import { paintSeason } from "./season.js";
 import {
   boardMeta, boardNote, boardTitle, emptyNode, fetchBoard, fmtTime, renderYou,
   rowNode, PCT_MIN, trimToFit, type BoardView, type Scope,
@@ -135,6 +136,7 @@ interface DailyResp {
   puzzle: {
     idx: number; caseNumber: number; themeId: string; tier: string; title: string; legend: string;
     suspects: string[]; objectTokens: string[]; clues: Clue[]; day: string;
+    season?: string | null; // the holiday this case belongs to (src/shared/seasons.ts)
   };
   attempt: { grid: GridState | null; hints: number; solved: boolean; elapsedSec: number; vote: string | null };
   meta: {
@@ -157,7 +159,11 @@ type Advice =
   // message. Step 1 arrives redacted (clues + via only); step 2 carries the cell as well.
   | { kind: "cross"; clues: number[]; via?: string; viaCat?: string;
       cat?: string; suspect?: string; value?: string; pins?: string | null }
-  | { kind: "contradiction"; clue: number | null }
+  | { kind: "contradiction"; clue: number | null; cat?: string; suspect?: string; value?: string; suspects?: string[] }
+  // The 🔴 rung: no clue bites any more, so the advice is a what-if. Step 1 arrives redacted to the
+  // cell (suspect + cat); step 2 carries the value whose assumption breaks and the clues it breaks.
+  | { kind: "suppose"; suspect: string; cat: string; value?: string; clues?: number[]; pins?: string | null }
+  | { kind: "tidy"; cat?: string; suspect?: string; value?: string; owner?: string; only?: string }
   | { kind: "stuck" }
   | { kind: "done" };
 
@@ -314,6 +320,15 @@ function viaPhrase(a: Extract<Advice, { kind: "cross" }>): string {
   return a.viaCat ? cellPhrase(a.viaCat, a.via) : a.via;
 }
 
+// "Suppose Santa wore the Red coat" - the what-if in the verb of its category, and an item in the
+// clues' own words ("carried the 🧪 test tube"), since the clues are what the player checks it against.
+function supposePhrase(s: string, cat: string, value: string): string {
+  if (cat === "flair") return `${s} wore ${cellPhrase(cat, value)}`;
+  if (cat === "time") return `${s} was seen at ${value}`;
+  const vl = valueLabel(cat, value, theme);
+  return `${s} carried the ${vl.emoji} ${vl.label.toLowerCase()}`;
+}
+
 // Every kind of Advice, in the player's language - one sentence each (dec. 79).
 //
 // The rung MATTERS here, and it did not before (dec. 88). The two free rungs are different
@@ -342,28 +357,77 @@ function adviceText(a: Advice, step: 1 | 2 | 3): string {
       }
       return via
         ? `${clueNums(a.clues)} both mention ${via} - read them as one and a chip falls.`
-        : `${clueNums(a.clues)} only bite together - neither of them does anything alone.`;
+        // "neither"/"no two" are true by the search order (crossAdvice tries every smaller set
+        // first); a set of four or more is cut down a clue at a time, which proves no such thing.
+        : a.clues.length === 2 ? `${clueNums(a.clues)} only bite together - neither of them does anything alone.`
+        : a.clues.length === 3 ? `${clueNums(a.clues)} only bite together - no two of them do it.`
+        : `${clueNums(a.clues)} bite together - read them as one and a chip falls.`;
     }
-    case "contradiction":
-      return a.clue === null
-        ? "Some cell has no candidate left - undo back to a board that worked."
-        : `Clue ${a.clue} argues with your marks - undo until it stops.`;
+    case "contradiction": {
+      if (a.clue !== null) return `Clue ${a.clue} argues with your marks - undo until it stops.`;
+      // what the screen itself shows of the clash, when it shows any (engine.ts screenClash)
+      const undo = " - undo back to a board that worked.";
+      if (a.suspect && a.cat) return `Every ${(CAT_LABEL[a.cat] ?? a.cat).toLowerCase()} is crossed out for ${a.suspect}${undo}`;
+      if (a.cat && a.value && a.suspects?.length === 2)
+        return `${a.suspects[0]} and ${a.suspects[1]} are both down to ${cellPhrase(a.cat, a.value)}${undo}`;
+      if (a.cat && a.value) return `Nobody has ${cellPhrase(a.cat, a.value)} open any more${undo}`;
+      return `Your marks rule each other out a step or two further on${undo}`;
+    }
+    case "suppose": {
+      if (a.value) {
+        const n = a.clues?.length ?? 0;
+        const clash = n === 0 ? "the clues contradict each other"
+          : n === 1 ? `clue ${a.clues![0]} breaks`
+          : `${clueNums(a.clues!).toLowerCase()} can't ${n === 2 ? "both" : "all"} hold`;
+        const head = `Suppose ${supposePhrase(a.suspect, a.cat, a.value)}: ${clash}. ` +
+          `So cross out ${cellPhrase(a.cat, a.value)} for ${a.suspect}.`;
+        return a.pins ? `${head} That leaves ${cellPhrase(a.cat, a.pins)} alone.` : head;
+      }
+      return `No clue moves this board, alone or together. Take ${a.suspect}'s ` +
+        `${(CAT_LABEL[a.cat] ?? a.cat).toLowerCase()}: suppose one candidate and follow it through the clues.`;
+    }
+    case "tidy": {
+      if (a.cat && a.suspect && a.value) {
+        const chip = cellPhrase(a.cat, a.value);
+        if (a.owner) {
+          const held = a.cat === "time" ? `nobody else was seen at ${a.value}`
+            : a.cat === "flair" ? "nobody else wore it" : "nobody else carried it";
+          return `${a.owner} has only ${chip} left, so ${held} - cross it out for ${a.suspect}.`;
+        }
+        if (a.only) return `Nobody but ${a.suspect} has ${cellPhrase(a.cat, a.only)} open, so it is ` +
+          `${a.suspect}'s - cross out ${chip} for ${a.suspect}.`;
+      }
+      return "The clues have nothing more to give - the rest follows from your marks. A value one suspect is down to is nobody else's.";
+    }
     case "stuck":
       return step === 1
         ? "No single clue moves this board any further."
         : "Nothing at all is forced here any more - from this board on, only a reveal moves it.";
     case "done":
-      return "Every cell is down to one candidate, so a clue below must be marked wrong.";
+      return "Every cell is down to one candidate and no clue argues with it.";
   }
 }
 
 // Where the slip lands. It floats over the board, so the one thing it must never cover is the
 // cell it is naming: it docks at the far end of the board from that suspect's row. With four
 // rows and a slip that is at most half the board, the opposite end is always clear.
-function slipAnchor(suspect?: string): "top" | "bottom" {
-  if (!suspect || !ctx) return "bottom";
-  const i = ctx.suspects.indexOf(suspect);
-  return i >= 0 && i >= ctx.suspects.length / 2 ? "top" : "bottom";
+// Some hints name more than one row: a tidy-up the chip's and the one whose last chip is the reason,
+// a clash the two suspects down to one value. The slip covers the half it docks on, so it takes the
+// half holding fewer of the named rows, and on a tie keeps the first one - the row to tap - in view.
+// Where the rows sit in both halves one of them is covered, and the sentence carries what it shows.
+function slipAnchor(rows: (string | undefined)[]): "top" | "bottom" {
+  if (!ctx) return "bottom";
+  const named = rows.filter((s): s is string => !!s && ctx.suspects.includes(s));
+  if (!named.length) return "bottom";
+  const low = (s: string) => ctx.suspects.indexOf(s) >= ctx.suspects.length / 2;
+  const lows = named.filter(low).length, highs = named.length - lows;
+  if (lows !== highs) return lows > highs ? "top" : "bottom";
+  return low(named[0]) ? "top" : "bottom";
+}
+function adviceRows(a: Advice): (string | undefined)[] {
+  if (a.kind === "tidy") return [a.suspect, a.owner];
+  if (a.kind === "contradiction") return a.suspect ? [a.suspect] : a.suspects ?? [];
+  return "suspect" in a ? [a.suspect] : [];
 }
 
 // ── what each rung has already said about THIS board (dec. 88) ──────────────────────────────
@@ -403,8 +467,8 @@ function renderHintPanel() {
   hintIdx = Math.max(0, Math.min(hintIdx, Math.max(0, n - 1)));
   const inLog = hintPane === "log" && n > 0;
   $("notice").dataset.anchor = slipAnchor(
-    inLog ? revealedHints[hintIdx]?.suspect
-          : shownRung && lastAdvice && "suspect" in lastAdvice ? lastAdvice.suspect : undefined);
+    inLog ? [revealedHints[hintIdx]?.suspect]
+          : shownRung && lastAdvice ? adviceRows(lastAdvice) : []);
 
   // The rail carries the label and the panel's tool; the body carries only what the hint says.
   // Naming the rung on the rail is the third of the three things that change when a rung is
@@ -496,7 +560,7 @@ async function askHint(step: 1 | 2 | 3) {
       // is the one distinction that changes what the nudge should offer. `cross` is the engine's
       // way of saying no - it exists precisely because no clue bites alone any more - so it
       // counts, and the nudge hands over the technique instead of pointing at the free rungs.
-      serverVerdict = { sig: gridSig(), stuck: lastAdvice.kind === "stuck" || lastAdvice.kind === "cross" };
+      serverVerdict = { sig: gridSig(), stuck: lastAdvice.kind === "stuck" || lastAdvice.kind === "cross" || lastAdvice.kind === "suppose" };
       if (step !== 3) rungKind[step] = lastAdvice.kind;
       renderMeters(); // the status line answers to the server verdict from here on
     }
@@ -1093,12 +1157,12 @@ function voteVerdictLine(): string {
   if (n.moved === "down") return `The vote is bringing the next case down to ${word}.`;
   if (n.verdict === "Same") return `The vote says keep it at ${word}.`;
   // A decided vote that moves nothing, at either wall of the ladder the VOTE walks. That ladder is
-  // `LEVEL_TIERS`, sized from the bank, and it is not the same thing as the three-point difficulty
-  // scale the tier stamp prints - with no 🔴 cases in the bank it currently tops out at Medium. So
-  // the copy says what is true (there is nothing harder to serve) rather than "Medium is the end of
-  // the ladder", which would contradict the `LEVEL 2 OF 3` stamp on the same card.
+  // `LEVEL_TIERS`, sized from the bank; with 🔴 in the bank it runs the whole three-point scale the
+  // tier stamp prints, so its top is Hard and the copy says so, as the card does ("already the
+  // hardest"). It said "no harder case to serve yet" while the ladder stopped at Medium - a promise
+  // of a fourth level once Hard became the top.
   return n.verdict === "Harder"
-    ? `The vote says harder, but there is no harder case to serve yet.`
+    ? `The vote says harder, and ${word} is already the hardest level.`
     : `The vote says easier, and ${word} is already the easiest level.`;
 }
 
@@ -1159,7 +1223,9 @@ function renderVote() {
           if (lastResults && r.tally) lastResults.voteTally = r.tally;
           if (lastResults && r.next !== undefined) lastResults.next = r.next;
           renderVote();
-          toast("Vote counted - tomorrow's case comes from that tier", "ok");
+          // The sheet's own line says what the vote does to tomorrow - including "Hard is already
+          // the hardest level" - so the toast only confirms; it once promised a move at the wall.
+          toast("Vote counted", "ok");
         } catch {
           // The optimistic paint already said "You voted Harder" and drew a bar. Nothing was
           // recorded, so the screen has to take it back rather than leave a vote on display that
@@ -1728,6 +1794,12 @@ function applyDaily(data: DailyResp) {
   $("case-no").textContent = `CASE #${PZ.caseNumber}`;
   $("case-title").textContent = PZ.title;
   paintTier($("tier-badge"), PZ.tier);
+  paintSeason(document.querySelector<HTMLElement>(".casebar")!, PZ.season, "bar");
+  paintSeason(document.querySelector<HTMLElement>("#view-game > .main")!, PZ.season, "page");
+  paintSeason(document.querySelector<HTMLElement>("#view-game > .controls")!, PZ.season, "foot");
+  // the desk under the result sheet first: the sheet asks it whether the lights hang there
+  for (const el of document.querySelectorAll<HTMLElement>(".result")) paintSeason(el, PZ.season, "desk");
+  for (const el of document.querySelectorAll<HTMLElement>(".stsheet, .rsheet")) paintSeason(el, PZ.season, "sheet");
 
   renderAll();
   setStreakHud(META.streakCurrent ?? 0);

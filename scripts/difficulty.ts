@@ -14,7 +14,9 @@ export function difficultyScore(e: ScorableEntry): number {
   const relRatio = n ? relational / n : 0;
   const hooks = e.clues.filter((c) => c.k === "same" && (c.a[0] === "time" || c.b[0] === "time")).length;
   // 🟡 sits well above 🟢; "tutorial" is an over-clued 🟢 and must sort below every real green.
-  const tierBase = e.tier === "tutorial" ? -30 : e.tier === "green" ? 0 : 55;
+  // 🔴 sits above every 🟡 (whose top is 115): it needs a what-if, which no 🟡 ever does. Only new
+  // entries are scored (--append), so no published score moves.
+  const tierBase = e.tier === "tutorial" ? -30 : e.tier === "green" ? 0 : e.tier === "red" ? 110 : 55;
   const s = tierBase + (12 - n) * 3 + relRatio * 45 - hooks * 5;
   return Math.round(s);
 }

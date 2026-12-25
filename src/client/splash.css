@@ -11,6 +11,7 @@
    card is the slot: one column, the case identity at the top, the CTA and the social line
    pinned to the bottom edge, and the slack in between spent as the margin of a cover page. */
 @import "./base.css";
+@import "./season.css";
 
 .splash {
   height: 100%;
@@ -284,6 +285,8 @@
 .cta { display: flex; gap: var(--sp-2); margin-top: var(--sp-3); }
 .cta .btn { min-height: 56px; flex: 1 1 0; min-width: 0; padding: 0 var(--sp-2); }
 .cta .btn.primary { flex-direction: column; gap: 2px; }
+/* Two even lines when the label wraps, never "Open the case" over a lone "file". */
+#play-label { text-wrap: balance; }
 .cta .btn.secondary { white-space: nowrap; }
 .cta .sub {
   font: 600 var(--fs-2xs)/1 var(--font-mono);

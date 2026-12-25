@@ -8,6 +8,7 @@
 //   BUG 1  a solve lands on EVERY board, and lands on the same day the mod menu reads.
 //   BUG 1  a solve already marked in att: but missing from the boards heals on the next check.
 //   BUG 2  `opened` can never end up below `moved`, whatever order the endpoints are called in.
+import { setToday, ORDINARY_DAY } from "./testing/clock.js";
 import {
   HASHES, STRINGS, ZSETS, AUTH, THROW_ON, SUBMITTED, context, resetRedis, FLAIRS, FLAIR_STATE, JOBS,
   CALLS, WRITE_OPS, SETTINGS, POST_STATE, MODMAIL, COMMENTS, THROW_ONCE, LISTED_POSTS,
@@ -21,6 +22,8 @@ import { isoWeek, shiftDay, todayUtc } from "./leaderboard.js";
 import { rankState } from "./flair.js";
 import { decodeSolve, pointsForSolve, pointsWithFreshness, targetFor } from "./leaderboard.js";
 import { runsOfCases } from "./streak.js";
+import { HOLIDAY_THEMES } from "../shared/themes.js";
+import { seasonFor } from "../shared/seasons.js";
 
 const POST = "t3_test";
 const USER = "t2_user";
@@ -269,7 +272,7 @@ STRINGS.set("lt:level", "1");                    // ← exactly what the live su
 STRINGS.set("bank:cursor", "17");                //   build whose DEFAULT_LEVEL was 1, no stamp
 await call("POST", "/internal/menu/create-post");
 check("a legacy install adopts the new default", tierOfLastPost() === "green", tierOfLastPost());
-check("…so the title loses the 'hard mode' tail", !/hard mode/.test(titleOfLastPost()), titleOfLastPost());
+check("…so the title loses the 'medium' tail", !/medium/.test(titleOfLastPost()), titleOfLastPost());
 check("…and the case number keeps counting (bank:cursor is NOT reset)", /Case #18 /.test(titleOfLastPost()), titleOfLastPost());
 check("…and the level is stamped with the default it descends from",
   STRINGS.get("lt:level") === "0" && STRINGS.get("lt:levelBase") === "0",
@@ -280,7 +283,7 @@ check("…and the level is stamped with the default it descends from",
 HASHES.set(`vote:${STRINGS.get("lt:lastPostId")}`, { Harder: "5" });
 await call("POST", "/internal/menu/create-post");
 check("a sub that votes Harder still gets 🟡", tierOfLastPost() === "yellow", tierOfLastPost());
-check("…and the title says so", /hard mode/.test(titleOfLastPost()), titleOfLastPost());
+check("…and the title says so, in the stamp's own word", / · medium$/.test(titleOfLastPost()), titleOfLastPost());
 await call("POST", "/internal/menu/create-post");   // no votes on the previous post this time
 check("…and the vote is not re-baselined away on the next publish", tierOfLastPost() === "yellow", tierOfLastPost());
 check("the stamp records the default, the value records the vote",
@@ -1068,14 +1071,15 @@ section("Never the same case twice - the published set is read from the posts th
   THROW_ON.delete("getNewPosts");
 }
 
-section("A hard day, sometimes, when nobody decided the level");
-// Owner: people rarely vote, so when the vote decides nothing the next case is hard mode about one
-// day in seven. The dice are the CASE NUMBER, not Math.random, so the card's forecast of tomorrow's
-// level is what actually ships.
+section("A step day, sometimes, when nobody decided the level");
+// Owner: people rarely vote, so when the vote decides nothing the next case goes one level up -
+// medium on the default level - about one day in seven; a down-step has no rung below easy. The
+// dice are the CASE NUMBER, not Math.random, so the card's forecast of tomorrow's level is what
+// actually ships.
 {
   resetRedis();
   post(sameDay);
-  let hard = 0, agree = 0, checked = 0;
+  let hard = 0, agree = 0, checked = 0, twoUp = 0;
   for (let k = 0; k < 70; k++) {
     const last = STRINGS.get("lt:lastPostId");
     let forecast: string | null = null;
@@ -1087,14 +1091,20 @@ section("A hard day, sometimes, when nobody decided the level");
     await call("POST", "/internal/menu/create-post");
     const tier = BANK[lastIdx()].tier;
     if (tier === "yellow") hard++;
+    if (tier === "red") twoUp++;
     if (forecast) { checked++; if (forecast === tier) agree++; }
   }
-  check("with nobody voting, some days are hard mode - about one in seven",
+  check("with nobody voting, some days go one level up, to medium - about one in seven",
     hard >= 4 && hard <= 18, `${hard} of 70`);
   check("…and the card's forecast of tomorrow's level is right every single time",
     checked > 0 && agree === checked, `${agree} of ${checked}`);
-  check("…with hard mode named in the post title", SUBMITTED.some((o) => o.title.includes("hard mode")),
-    SUBMITTED.map((o) => o.title).find((t) => t.includes("hard")) ?? "none");
+  check("…with the day's tier named in the post title, as the stamp names it",
+    SUBMITTED.some((o) => o.title.endsWith(" · medium")),
+    SUBMITTED.map((o) => o.title).find((t) => t.includes("medium")) ?? "none");
+  check("…and no title anywhere still says 'hard mode' for a MEDIUM case",
+    !SUBMITTED.some((o) => o.title.includes("hard mode")), SUBMITTED.map((o) => o.title).find((t) => t.includes("hard mode")) ?? "none");
+
+  check("…and a step is one rung: no hard case ever lands on the default level", twoUp === 0, `${twoUp} of 70`);
 
   // A DECIDED vote is followed, dice or not: Same keeps it green every day.
   resetRedis();
@@ -1108,9 +1118,101 @@ section("A hard day, sometimes, when nobody decided the level");
   }
   check("when the sub DID decide, the dice never override it", yellowWhenDecided === 0,
     `${yellowWhenDecided} yellow of 40`);
-  // And a hard day is one-off: the persisted level stays at the default.
-  check("…and a hard day never moves the persisted level", (STRINGS.get("lt:level") ?? "0") === "0",
+  // And a step day is one-off: the persisted level stays at the default.
+  check("…and a step day never moves the persisted level", (STRINGS.get("lt:level") ?? "0") === "0",
     String(STRINGS.get("lt:level")));
+  resetRedis();
+  post(sameDay);
+  context.postId = POST;
+}
+
+section("Both ways: a sub on medium or hard, with nobody voting, steps up AND down");
+// Owner (2026-12-23): «переход, если никто не проголосовал, тоже рабочий должен быть. Рандомность
+// какая-то должна быть туда-сюда». A sub the vote has put on medium gets the odd hard day and the odd
+// easy day; a sub on hard gets the odd medium day and nothing above hard. The persisted level never
+// moves, and the card's forecast is still right every time.
+{
+  check("the bank has a 🔴 rung, so the ladder is three levels", BANK.some((e) => e.tier === "red"),
+    String(BANK.filter((e) => e.tier === "red").length));
+  const walk = async (level: number, days: number) => {
+    resetRedis();
+    post(sameDay);
+    STRINGS.set("lt:level", String(level));
+    STRINGS.set("lt:levelBase", "0"); // stored ≠ base: the sub voted itself here
+    const seen: Record<string, number> = { green: 0, yellow: 0, red: 0 };
+    let agree = 0, checked = 0;
+    const from = SUBMITTED.length;
+    for (let k = 0; k < days; k++) {
+      const last = STRINGS.get("lt:lastPostId");
+      let forecast: string | null = null;
+      if (last) {
+        context.postId = last;
+        forecast = (await call("GET", "/api/preview")).json?.next?.tier ?? null;
+      }
+      await call("POST", "/internal/menu/create-post");
+      const tier = BANK[lastIdx()].tier;
+      seen[tier] = (seen[tier] ?? 0) + 1;
+      if (forecast) { checked++; if (forecast === tier) agree++; }
+    }
+    return { seen, agree, checked, titles: SUBMITTED.slice(from).map((o) => o.title), kept: STRINGS.get("lt:level") };
+  };
+
+  const mid = await walk(1, 70);
+  check("on medium, most days are medium", mid.seen.yellow >= 40, JSON.stringify(mid.seen));
+  check("…some go one up, to hard - about one in seven", mid.seen.red >= 4 && mid.seen.red <= 18, JSON.stringify(mid.seen));
+  check("…and some go one down, to easy - about one in seven", mid.seen.green >= 4 && mid.seen.green <= 18, JSON.stringify(mid.seen));
+  check("…the card's forecast is right every single time", mid.checked > 0 && mid.agree === mid.checked,
+    `${mid.agree} of ${mid.checked}`);
+  check("…a hard day says so in its title", mid.titles.some((t) => t.endsWith(" · hard")),
+    mid.titles.find((t) => t.includes("hard")) ?? "none");
+  check("…and the sub is still on medium afterwards", mid.kept === "1", String(mid.kept));
+
+  const top = await walk(2, 70);
+  check("on hard, most days are hard", top.seen.red >= 40, JSON.stringify(top.seen));
+  check("…some go one down, to medium", top.seen.yellow >= 4 && top.seen.yellow <= 18, JSON.stringify(top.seen));
+  check("…none jump two rungs, and none go above hard", top.seen.green === 0, JSON.stringify(top.seen));
+  check("…the card's forecast is right every single time", top.checked > 0 && top.agree === top.checked,
+    `${top.agree} of ${top.checked}`);
+  check("…and the sub is still on hard afterwards", top.kept === "2", String(top.kept));
+  resetRedis();
+  post(sameDay);
+  context.postId = POST;
+}
+
+section("The vote climbs to HARD and back");
+{
+  resetRedis();
+  post(sameDay);
+  const vote = (v: Record<string, string>) => {
+    const last = STRINGS.get("lt:lastPostId");
+    if (last) HASHES.set(`vote:${last}`, v);
+  };
+  const HARDER = { Harder: "6", Same: "0", Softer: "0" };
+  const SOFTER = { Harder: "0", Same: "0", Softer: "6" };
+  await call("POST", "/internal/menu/create-post");              // day 1, the default (easy)
+  vote(HARDER);
+  await call("POST", "/internal/menu/create-post");              // medium
+  const t2 = BANK[lastIdx()].tier;
+  vote(HARDER);
+  context.postId = STRINGS.get("lt:lastPostId")!;
+  const pv = await call("GET", "/api/preview");
+  const r3 = await call("POST", "/internal/menu/create-post");   // hard
+  const t3 = BANK[lastIdx()].tier, title3 = SUBMITTED[SUBMITTED.length - 1].title;
+  check("two decided 'Harder' votes take the sub from easy to medium to hard", t2 === "yellow" && t3 === "red", `${t2} → ${t3}`);
+  check("…the card said so the day before", pv.json?.next?.tier === "red" && pv.json?.next?.moved === "up",
+    JSON.stringify(pv.json?.next));
+  check("…the hard case's title names it", title3.endsWith(" · hard"), title3);
+  check("…and the mod's toast says the vote moved it", String(r3.json?.showToast).includes("red · level 2 (moved here by the vote)"),
+    String(r3.json?.showToast));
+  vote(HARDER);
+  context.postId = STRINGS.get("lt:lastPostId")!;
+  const atTop = await call("GET", "/api/preview");
+  await call("POST", "/internal/menu/create-post");
+  check("'Harder' at the top changes nothing, and the card does not promise a step up",
+    BANK[lastIdx()].tier === "red" && atTop.json?.next?.moved === null, JSON.stringify(atTop.json?.next));
+  vote(SOFTER);
+  await call("POST", "/internal/menu/create-post");
+  check("…and 'Softer' brings it back to medium", BANK[lastIdx()].tier === "yellow", BANK[lastIdx()].tier);
   resetRedis();
   post(sameDay);
   context.postId = POST;
@@ -2025,5 +2127,261 @@ check("…and a faster one would take the name with it",
 section("The dead field is gone");
 check("/api/daily no longer computes a per-case count nothing renders",
   withEpi.json?.meta?.solversTotal === undefined, JSON.stringify(Object.keys(withEpi.json?.meta ?? {})));
+
+section("Holiday seasons: a window prefers its own cases, and nothing else ever serves them");
+{
+  const themeOf = (i: number) => BANK[i].themeId;
+  const WINTER_THEMES = new Set(["presents", "snowman", "countdown", "reindeer", "gingerbread", "star", "skate"]);
+  const winterOf = (tier: string) => BANK.map((e, i) => ({ e, i }))
+    .filter(({ e }) => WINTER_THEMES.has(e.themeId) && e.tier === tier).map(({ i }) => i);
+  const lastPost = () => SUBMITTED[SUBMITTED.length - 1];
+  const batchOf = (i: number) => (BANK[i] as { batch?: number }).batch ?? 1;
+
+  // The live sub's state on the day this shipped: voted onto 🟡 long ago. Every case here is voted
+  // "Same", so the level holds - a day nobody decides may step a rung either way (dec. 179), and
+  // this section is about which cases a level gets, not about the dice.
+  const keepLevel = () => {
+    const last = STRINGS.get("lt:lastPostId");
+    if (last) HASHES.set(`vote:${last}`, { Same: "6", Harder: "0", Softer: "0" });
+  };
+  setToday("2026-12-17");
+  resetRedis();
+  context.postData = undefined;
+  STRINGS.set("lt:level", "1");
+  STRINGS.set("lt:levelBase", "0");
+  STRINGS.set("bank:cursor", "146");
+  await call("POST", "/internal/menu/create-post");   // the day before the window: the vote to hold on
+  setToday("2026-12-24");
+  const from = SUBMITTED.length;
+  const served: number[] = [];
+  const undated = winterOf("yellow").filter((i) => themeOf(i) !== "countdown");
+  for (let k = 0; k < undated.length + 1; k++) {
+    keepLevel();
+    await call("POST", "/internal/menu/create-post");
+    served.push(lastIdx());
+  }
+  const winterY = undated;
+  const inWindow = served.slice(0, winterY.length);
+  check("inside the window every case is a winter case of the sub's tier",
+    inWindow.every((i) => WINTER_THEMES.has(themeOf(i)) && BANK[i].tier === "yellow"),
+    inWindow.map((i) => `${themeOf(i)}/${BANK[i].tier}`).join(" "));
+  check("…each winter 🟡 exactly once", new Set(inWindow).size === winterY.length, `${new Set(inWindow).size} of ${winterY.length}`);
+  // Within one batch: where this winter's batch hands over to next winter's, a pack may repeat -
+  // a year apart, which no reader sees as two days running.
+  check("…spread across the packs, never the same pack two days running",
+    inWindow.every((i, k) => k === 0 || batchOf(i) !== batchOf(inWindow[k - 1]) || themeOf(i) !== themeOf(inWindow[k - 1])),
+    inWindow.map(themeOf).join(" "));
+  check("…and the New Year's Eve pack never goes out before its own days",
+    !served.some((i) => themeOf(i) === "countdown"), served.map(themeOf).join(" "));
+  check("…and when the season has nothing left, the day falls back to the regular bank",
+    !WINTER_THEMES.has(themeOf(served[served.length - 1])) && BANK[served[served.length - 1]].tier === "yellow",
+    themeOf(served[served.length - 1]));
+  check("the title carries the holiday case's name", lastPost() && /^Case #\d+ · 2026-12-24 · /.test(lastPost().title),
+    lastPost()?.title ?? "none");
+  check("…and a 🟡 title ends in the stamp's own word", SUBMITTED.slice(from).every((o) => o.title.endsWith(" · medium")),
+    SUBMITTED.slice(from).map((o) => o.title).find((t) => !t.endsWith(" · medium")) ?? "all medium");
+
+  // New Year's Eve: the countdown pack is first choice on its three days, one case a day.
+  const nye: string[] = [];
+  for (const day of ["2026-12-30", "2026-12-31", "2027-01-01", "2027-01-02"]) {
+    setToday(day);
+    keepLevel();
+    await call("POST", "/internal/menu/create-post");
+    nye.push(themeOf(lastIdx()));
+  }
+  check("the New Year's Eve pack goes out on 30 Dec, 31 Dec and 1 Jan - and not on the 2nd",
+    nye.slice(0, 3).every((t) => t === "countdown") && nye[3] !== "countdown", nye.join(" "));
+  setToday("2026-12-24");
+
+  // A fresh sub installed inside the window: its first week is the regular ramp, because the
+  // holiday 🟢 were cut harder than batch 1 - the same first-week rule the hard-day dice keep.
+  resetRedis();
+  context.postData = undefined;
+  const firstWeek: number[] = [];
+  for (let k = 0; k < 7; k++) {
+    await call("POST", "/internal/menu/create-post");
+    firstWeek.push(lastIdx());
+  }
+  check("a fresh sub's first week inside the window is its regular ramp, not the harder holiday 🟢",
+    firstWeek.every((i) => !WINTER_THEMES.has(themeOf(i)) && BANK[i].tier === "green" && (batchOf(i) === 1)),
+    firstWeek.map((i) => `${themeOf(i)}/${BANK[i].tier}/b${batchOf(i)}`).join(" "));
+  // From its second week on, a sub on the default tier gets the season's 🟢 (a hard-day die may
+  // step a day up to 🟡 first - then that day is a holiday 🟡, and the next 🟢 day is looked for).
+  let wg = -1;
+  for (let k = 0; k < 10 && wg < 0; k++) {
+    await call("POST", "/internal/menu/create-post");
+    if (BANK[lastIdx()].tier === "green") wg = lastIdx();
+    else check("…a stepped-up day inside the window is a holiday 🟡", winterOf("yellow").includes(lastIdx()), themeOf(lastIdx()));
+  }
+  check("…and from its second week a sub on 🟢 gets a winter 🟢", wg >= 0 && winterOf("green").includes(wg),
+    wg >= 0 ? `${themeOf(wg)}/${BANK[wg].tier}` : "no green day in 10");
+  // New Year's Eve on 🟢: the countdown pack's own 🟢.
+  setToday("2026-12-31");
+  await call("POST", "/internal/menu/create-post");
+  check("on New Year's Eve a sub on 🟢 gets the countdown pack too", themeOf(lastIdx()) === "countdown",
+    `${themeOf(lastIdx())}/${BANK[lastIdx()].tier}`);
+  setToday("2026-12-24");
+
+  // Outside the window: never a holiday case, at any level, over a long run.
+  setToday(ORDINARY_DAY);
+  for (const level of ["0", "1", "2"]) {
+    resetRedis();
+    context.postData = undefined;
+    STRINGS.set("lt:level", level);
+    STRINGS.set("lt:levelBase", "0");
+    let leaked = 0;
+    for (let k = 0; k < 60; k++) {
+      await call("POST", "/internal/menu/create-post");
+      if (HOLIDAY_THEMES.some((t) => t.id === themeOf(lastIdx()))) leaked++;
+    }
+    check(`outside the window no holiday case is ever published (level ${level})`, leaked === 0, `${leaked} of 60`);
+  }
+  setToday("2027-01-08");                         // the day after the window closes
+  resetRedis();
+  context.postData = undefined;
+  STRINGS.set("bank:cursor", "146");           // past the first week, so only the calendar decides
+  await call("POST", "/internal/menu/create-post");
+  check("the day after the window closes is an ordinary day", !WINTER_THEMES.has(themeOf(lastIdx())), themeOf(lastIdx()));
+  setToday("2026-12-18");                         // the first day of the window
+  resetRedis();
+  context.postData = undefined;
+  STRINGS.set("bank:cursor", "146");           // past the first week, so only the calendar decides
+  await call("POST", "/internal/menu/create-post");
+  check("the first day of the window is a holiday day", WINTER_THEMES.has(themeOf(lastIdx())), themeOf(lastIdx()));
+
+  // The decor is the case's: a holiday's own case wears its season, for good, and an ordinary case
+  // wears none, even one published inside the window (owner, 2026-12-24).
+  setToday(ORDINARY_DAY);
+  const winterIdx = winterOf("yellow")[0];
+  context.postId = POST;
+  context.postData = { idx: winterIdx, date: "2026-12-25", n: 150, level: 1 };
+  const pv = await call("GET", "/api/preview");
+  const dl = await call("GET", "/api/daily");
+  check("/api/preview names the season a holiday case belongs to", pv.json?.season === "winter", String(pv.json?.season));
+  check("/api/daily carries it to the board", dl.json?.puzzle?.season === "winter", String(dl.json?.puzzle?.season));
+  const pack = { presents: "The Stolen Presents", snowman: "The Melted Snowman", countdown: "The Midnight Countdown",
+    reindeer: "The Runaway Reindeer", gingerbread: "The Bitten Gingerbread", star: "The Missing Star",
+    skate: "The Lost Skate" } as Record<string, string>;
+  check("…and the board gets the holiday pack's names and title",
+    dl.json?.puzzle?.title === pack[themeOf(winterIdx)] &&
+      JSON.stringify(dl.json?.puzzle?.suspects) === JSON.stringify(BANK[winterIdx].suspects),
+    `${dl.json?.puzzle?.title} / ${JSON.stringify(dl.json?.puzzle?.suspects)}`);
+  context.postData = { idx: 0, date: "2026-11-20", n: 120, level: 0 };
+  const plain = await call("GET", "/api/preview");
+  check("an ordinary day's case carries no season", plain.json?.season === null, String(plain.json?.season));
+  context.postData = { idx: 0, date: "2026-12-20", n: 141, level: 0 };
+  const plainIn = await call("GET", "/api/preview");
+  const plainInDl = await call("GET", "/api/daily");
+  check("…nor does an ordinary case published inside the window, on the card or on the board",
+    plainIn.json?.season === null && plainInDl.json?.puzzle?.season === null,
+    `${plainIn.json?.season} / ${plainInDl.json?.puzzle?.season}`);
+  context.postData = { idx: winterIdx, date: "2027-03-02", n: 210, level: 1 };
+  const later = await call("GET", "/api/preview");
+  check("…and a holiday case opened after its window keeps its lights", later.json?.season === "winter", String(later.json?.season));
+  const anyWinter = BANK.map((_, i) => i).filter((i) => WINTER_THEMES.has(themeOf(i)));
+  const plainIdx = BANK.map((_, i) => i).filter((i) => !HOLIDAY_THEMES.some((t) => t.id === themeOf(i)));
+  let wrong = 0;
+  for (const i of [...anyWinter, ...plainIdx.slice(0, 300)]) {
+    context.postData = { idx: i, date: "2026-12-24", n: 147, level: 0 };
+    const r = await call("GET", "/api/preview");
+    if (r.json?.season !== (WINTER_THEMES.has(themeOf(i)) ? "winter" : null)) wrong++;
+  }
+  check(`every winter case wears winter and no ordinary one does (${anyWinter.length} + 300 checked)`, wrong === 0, String(wrong));
+  // The warm-up opened inside a post is part of that post and wears its decor (dec. 190).
+  context.postData = { idx: winterIdx, date: "2026-12-24", n: 147, level: 1 };
+  const warmWinter = await call("GET", "/api/practice");
+  context.postData = { idx: 0, date: "2026-12-24", n: 147, level: 0 };
+  const warmPlain = await call("GET", "/api/practice");
+  check("the warm-up wears the decor of the post it is opened in",
+    warmWinter.json?.puzzle?.season === "winter" && warmPlain.json?.puzzle?.season === null,
+    `${warmWinter.json?.puzzle?.season} / ${warmPlain.json?.puzzle?.season}`);
+  // A post with no pinned case falls back to a regular bucket: plain, whatever the date.
+  context.postData = { date: "2026-12-24", n: 147, level: 1 };
+  const noIdx = await call("GET", "/api/preview");
+  check("a post with no pinned case is plain, inside the window too", noIdx.json?.season === null, String(noIdx.json?.season));
+
+  resetRedis();
+  post(sameDay);
+  context.postId = POST;
+}
+
+section("The other holidays: each window serves its own packs, every day, at every level");
+// Owner (2026-12-23): «мы праздников выбрали сейчас несколько, и под каждый праздник, по сути,
+// нужны свои кейсы, хотя бы на 1 год вперед». Every day of every window, at every level, a case of
+// the season - and the pack whose story names a day goes out on that day and on no other.
+{
+  const seasonOfPack = Object.fromEntries(HOLIDAY_THEMES.map((t) => [t.id, t.season]));
+  const themeOf = (i: number) => BANK[i].themeId;
+  const iso = (d: Date) => d.toISOString().slice(0, 10);
+  const daysOf = (from: string, to: string) => {
+    const out: string[] = [];
+    for (let d = new Date(`${from}T12:00:00Z`); iso(d) <= to; d.setUTCDate(d.getUTCDate() + 1)) out.push(iso(d));
+    return out;
+  };
+  check("Easter Sunday 2027 is Easter's, and the day after it April Fools'",
+    seasonFor("2027-03-28") === "easter" && seasonFor("2027-03-29") === "aprilfools",
+    `${seasonFor("2027-03-28")} / ${seasonFor("2027-03-29")}`);
+  check("…in 2028 April Fools' has its whole week, and Easter comes later",
+    seasonFor("2028-03-25") === "aprilfools" && seasonFor("2028-04-01") === "aprilfools" && seasonFor("2028-04-12") === "easter",
+    `${seasonFor("2028-03-25")} / ${seasonFor("2028-04-01")} / ${seasonFor("2028-04-12")}`);
+  check("…and the windows end on the day itself",
+    seasonFor("2027-02-14") === "valentine" && seasonFor("2027-02-15") === null &&
+      seasonFor("2027-03-14") === "piday" && seasonFor("2027-03-15") === null &&
+      seasonFor("2027-10-31") === "halloween" && seasonFor("2027-11-01") === null && seasonFor("2027-02-06") === null,
+    "");
+
+  const WINDOWS = [
+    { season: "valentine", from: "2027-02-07", to: "2027-02-14", named: { day: "2027-02-14", pack: "unsigned" } },
+    { season: "piday", from: "2027-03-07", to: "2027-03-14", named: { day: "2027-03-14", pack: "pie" } },
+    { season: "easter", from: "2027-03-21", to: "2027-03-28", named: null },
+    { season: "aprilfools", from: "2028-03-25", to: "2028-04-01", named: { day: "2028-04-01", pack: "salt" } },
+    { season: "halloween", from: "2027-10-24", to: "2027-10-31", named: { day: "2027-10-31", pack: "manor" } },
+  ];
+  const TIERS = ["green", "yellow", "red"];
+  const dayBefore = (d: string) => { const x = new Date(`${d}T12:00:00Z`); x.setUTCDate(x.getUTCDate() - 1); return iso(x); };
+  for (const w of WINDOWS) {
+    for (const level of [0, 1, 2]) {
+      resetRedis();
+      context.postData = undefined;
+      STRINGS.set("lt:level", String(level));
+      STRINGS.set("lt:levelBase", level === 0 ? "0" : "9");
+      STRINGS.set("bank:cursor", "146");
+      // the day before the window publishes the case whose "Same" vote holds the level through it
+      setToday(dayBefore(w.from));
+      await call("POST", "/internal/menu/create-post");
+      const got: number[] = [];
+      for (const day of daysOf(w.from, w.to)) {
+        setToday(day);
+        const last = STRINGS.get("lt:lastPostId");
+        if (last) HASHES.set(`vote:${last}`, { Same: "6", Harder: "0", Softer: "0" }); // the sub keeps its level
+        await call("POST", "/internal/menu/create-post");
+        got.push(lastIdx());
+      }
+      const own = got.filter((i) => seasonOfPack[themeOf(i)] === w.season && BANK[i].tier === TIERS[level]);
+      check(`${w.season} on ${TIERS[level]}: every day of the window is a ${w.season} ${TIERS[level]} case`,
+        own.length === got.length && new Set(got).size === got.length,
+        got.map((i) => `${themeOf(i)}/${BANK[i].tier}`).join(" "));
+      if (w.named) {
+        const dayIdx = daysOf(w.from, w.to).indexOf(w.named.day);
+        check(`…its own day gets "${w.named.pack}", and no other day does`,
+          themeOf(got[dayIdx]) === w.named.pack && got.filter((i) => themeOf(i) === w.named!.pack).length === 1,
+          got.map(themeOf).join(" "));
+      }
+    }
+  }
+  setToday("2027-02-10");
+  context.postId = POST;
+  const valIdx = BANK.findIndex((e) => seasonOfPack[e.themeId] === "valentine");
+  context.postData = { idx: valIdx, date: "2027-02-10", n: 200, level: 0 };
+  const pv = await call("GET", "/api/preview");
+  check("a holiday's own case wears that holiday's decor", pv.json?.season === "valentine", String(pv.json?.season));
+  context.postData = { idx: 0, date: "2027-02-10", n: 200, level: 0 };
+  const plainPv = await call("GET", "/api/preview");
+  check("…and an ordinary case published inside its window wears none", plainPv.json?.season === null, String(plainPv.json?.season));
+  setToday(ORDINARY_DAY);
+  resetRedis();
+  post(sameDay);
+  context.postId = POST;
+}
 
 finish();

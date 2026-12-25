@@ -269,12 +269,24 @@ export class Puzzle {
 export type Advice =
   | { kind: "move"; clue: number; cat?: string; suspect?: string; value?: string; pins?: string | null }
   // The 🟡 rung: these clues still bite, but not on the board - see crossAdvice() below. `clues` is
-  // the smallest set that does it (1-3; every member is load-bearing), `via` the value two of them
-  // share when there are exactly two - the chain the player has to hold in their head.
+  // the smallest set that does it when one to three do (every member is load-bearing), else a set
+  // of four or more in which every clue is needed; `via` the value two of them share when there are
+  // exactly two - the chain the player has to hold in their head.
   | { kind: "cross"; clues: number[]; via?: string; viaCat?: string;
       cat?: string; suspect?: string; value?: string; pins?: string | null }
-  | { kind: "contradiction"; clue: number | null }
+  // `clue: null` is the marks against themselves; what the screen shows of it rides along - an empty
+  // cell (`suspect`, `cat`), two suspects down to one value (`suspects`, `value`), or a value nobody
+  // has open (`value` alone). None of them: the clash is a step or two of singles further on.
+  | { kind: "contradiction"; clue: number | null; cat?: string; suspect?: string; value?: string; suspects?: string[] }
+  // The 🔴 rung: no clue set bites any more, so the advice is a what-if - suppose `value` for
+  // `suspect` and the case breaks; `clues` is a set of 1-5 it breaks, each one needed, when there is one.
+  // Step 1 arrives redacted to the cell (suspect + cat); step 2 carries the value and the clues.
+  | { kind: "suppose"; suspect: string; cat: string; value?: string; clues?: number[]; pins?: string | null }
   | { kind: "stuck" }
+  // The end of the ladder on a board the hints left untidy: the marks settle every cell, but a chip
+  // is still open that they already rule out - `owner` is down to `value` in this category, or
+  // `only` is a value nobody but `suspect` has open. Step 1 arrives as the bare kind.
+  | { kind: "tidy"; cat?: string; suspect?: string; value?: string; owner?: string; only?: string }
   | { kind: "done" };
 
 // A grid off the wire may be stale (a rebuilt bank moved the case) or malformed. Everything that
@@ -314,8 +326,20 @@ export function adviseOnGrid(pz: Puzzle, ctx: PuzzleCtx, grid: GridState): Advic
   if (gridFits(ctx, grid))
     for (const c of ctx.catIds) for (const s of ctx.suspects) base[c][s] = new Set(candSet(ctx, grid, c, s));
   pz.propagate(base, []);
-  if (pz.contradicts(base)) return { kind: "contradiction", clue: null };
-  if (pz.determinedCells(base) === pz.cellCount()) return { kind: "done" };
+  if (pz.contradicts(base)) return screenClash(ctx, grid);
+  if (pz.determinedCells(base) === pz.cellCount()) {
+    // Settled - but on the marks closed under singles, and the move rung never names a singles
+    // chip, so a player who crosses out only what the hints name arrives here with chips still
+    // open: every one of 51 sampled 🟢 and 51 🟡 walks did, and was told "every cell is down to one
+    // candidate" over a board that showed otherwise. A wrong board settles too, so the clues are
+    // asked first; a right one is then tidied a chip at a time until the screen agrees.
+    for (let i = 0; i < pz.clues.length; i++) {
+      const trial = clonePoss(base);
+      pz.propagate(trial, [pz.clues[i]]);
+      if (pz.contradicts(trial)) return { kind: "contradiction", clue: i + 1 };
+    }
+    return tidyAdvice(ctx, grid) ?? { kind: "done" };
+  }
 
   for (let i = 0; i < pz.clues.length; i++) {
     const trial = clonePoss(base);
@@ -329,7 +353,48 @@ export function adviseOnGrid(pz: Puzzle, ctx: PuzzleCtx, grid: GridState): Advic
             return { kind: "move", clue: i + 1, cat: c, suspect: s, value: v, pins: left.length === 1 ? left[0] : null };
           }
   }
-  return crossAdvice(pz, ctx, grid);
+  const cross = crossAdvice(pz, ctx, grid);
+  return cross.kind === "stuck" ? supposeAdvice(pz, ctx, grid) : cross;
+}
+
+// What the screen shows of marks that rule each other out.
+function screenClash(ctx: PuzzleCtx, grid: GridState): Advice {
+  for (const c of ctx.catIds)
+    for (const s of ctx.suspects) if (!candSet(ctx, grid, c, s).length) return { kind: "contradiction", clue: null, cat: c, suspect: s };
+  for (const c of ctx.catIds)
+    for (const v of ctx.cats[c]) {
+      const down = ctx.suspects.filter((s) => { const cs = candSet(ctx, grid, c, s); return cs.length === 1 && cs[0] === v; });
+      if (down.length > 1) return { kind: "contradiction", clue: null, cat: c, value: v, suspects: down.slice(0, 2) };
+      if (!ctx.suspects.some((s) => candSet(ctx, grid, c, s).includes(v))) return { kind: "contradiction", clue: null, cat: c, value: v };
+    }
+  return { kind: "contradiction", clue: null };
+}
+
+// One chip the marks already rule out, with the reason a player can see on the board itself. The
+// hint slip covers half the board, the half away from the chip's row, so a reason row in the same
+// half as the chip is preferred: the checker found the owner's row under the slip in 68% of steps.
+function tidyAdvice(ctx: PuzzleCtx, grid: GridState): Advice | null {
+  const half = (s: string) => ctx.suspects.indexOf(s) >= ctx.suspects.length / 2;
+  let first: Advice | null = null, only: Advice | null = null;
+  for (const c of ctx.catIds)
+    for (const s of ctx.suspects) {
+      const cand = candSet(ctx, grid, c, s);
+      if (cand.length < 2) continue;
+      for (const v of cand) {
+        const owner = ctx.suspects.find((o) => {
+          if (o === s) return false;
+          const oc = candSet(ctx, grid, c, o);
+          return oc.length === 1 && oc[0] === v;
+        });
+        if (!owner) continue;
+        const a: Advice = { kind: "tidy", cat: c, suspect: s, value: v, owner };
+        if (half(owner) === half(s)) return a;
+        first ??= a;
+      }
+      const w = cand.find((x) => ctx.suspects.every((o) => o === s || !candSet(ctx, grid, c, o).includes(x)));
+      if (w) only ??= { kind: "tidy", cat: c, suspect: s, value: cand.find((x) => x !== w)!, only: w };
+    }
+  return first ?? only;
 }
 
 // ───────────────────────── GRID model (full logic-grid) ─────────────────────────
@@ -493,10 +558,11 @@ export class Grid {
 //   a PAIR of clues                                                +1
 //   THREE clues at once (the canonical Case #0 is one of these)    +3
 //
-// So the search goes by size, smallest first, and stops at three: one clue is a smaller thing to ask
-// of a player than two, and "read these four clues together" is not a hint anybody can act on.
-// Minimality comes out of the ordering for free - reaching size k means no smaller subset kills any
-// still-standing chip, so every clue in the reported set is load-bearing for the chip it names.
+// So the search goes by size, smallest first, up to three: one clue is a smaller thing to ask of a
+// player than two. Minimality comes out of the ordering for free - reaching size k means no smaller
+// subset kills any still-standing chip, so every clue in the reported set is load-bearing for the
+// chip it names. Past three it no longer tries every set (dec. 186): a 🟡 can need four or more
+// clues at once, and "read these together" is still a deduction where a what-if is not one.
 type Fact = { cat: string; suspect: string; value: string; pins: string | null };
 const factKey = (f: Fact) => `${f.cat}|${f.suspect}|${f.value}`;
 
@@ -587,7 +653,153 @@ export function crossAdvice(pz: Puzzle, ctx: PuzzleCtx, grid: GridState): Advice
         const f = fresh([C[i], C[j], C[k]]);
         if (f) return { kind: "cross", clues: [i + 1, j + 1, k + 1], ...f };
       }
-  return { kind: "stuck" };
+
+  // Four or more. Past three the search stops trying every set and asks all the clues at once; a
+  // chip they kill is then cut down to a set in which every clue is needed, one clue at a time. A
+  // 🟡 is grid-forced, so it always has one: without this a player who followed the hints on a
+  // 🟡 was handed a what-if in 115 of 402 cases - a supposition its stamp says it never needs.
+  const marks = relFromGrid(gr, ctx, grid);
+  if (!marks) return { kind: "stuck" };
+  const kills = (cl: Clue[], f: Fact): boolean => {
+    const t = new Map(marks);
+    return gr.propagate(t, cl) && gr.get(t, ["suspect", f.suspect], [f.cat, f.value]) === -1;
+  };
+  let wide: Advice | null = null, wideN = Infinity;
+  for (const f of killedChips(gr, ctx, grid, C).filter((x) => !base.has(factKey(x)))) {
+    let keep = C.map((_, i) => i);
+    for (let j = C.length - 1; j >= 0; j--) {
+      const without = keep.filter((i) => i !== j);
+      if (kills(without.map((i) => C[i]), f)) keep = without;
+    }
+    if (keep.length < wideN) {
+      wide = { kind: "cross", clues: keep.map((i) => i + 1), ...f };
+      wideN = keep.length;
+      if (wideN === 4) break; // three were tried in full above
+    }
+  }
+  return wide ?? { kind: "stuck" };
+}
+
+// ───────────────── hint ladder, 🔴 rung: a what-if ─────────────────
+// 🔴 is unique but not grid-forced: the GRID model runs dry with cells still open, and on a 🔴 cut
+// by build-bank it runs dry almost at once (0-1 of 12 cells). What every bank 🔴 does give in to is
+// ONE level of supposition - assume a candidate, follow the clues, meet a contradiction, cross the
+// candidate out - repeated until the case falls (`oneLevelSolvable`, checked for every bank 🔴).
+// So this rung names such a candidate, and a short set of clues (1-5) that it breaks: "suppose
+// Santa wore red - clues 3 and 7 can't both hold". Cells with fewer candidates go first, because a
+// what-if between two values is one a player can actually hold ("if not this, then that").
+const MAX_CLASH = 5;
+
+function breaksUnder(gr: Grid, rel: Map<string, number>, s: string, c: string, v: string, clues: Clue[]): boolean {
+  const t = new Map(rel);
+  return gr.setrel(t, ["suspect", s], [c, v], 1) === "conflict" || !gr.propagate(t, clues);
+}
+
+export function supposeAdvice(pz: Puzzle, ctx: PuzzleCtx, grid: GridState): Advice {
+  const gr = new Grid(pz);
+  const marks = relFromGrid(gr, ctx, grid);
+  if (!marks) return { kind: "stuck" };
+  const C = pz.clues;
+  // A candidate the player's marks already kill - Krampus is down to 18:00, so nobody else was seen
+  // at 18:00 - is bookkeeping, not a what-if: it breaks under ANY clue, so the scan below would
+  // credit it to clue 1 and print a false reason. The move rung never names such a chip either (its
+  // baseline is the board closed under singles), so a player who follows the hints reaches this rung
+  // with them still open; it caught 182 of 362 🔴 at their first what-if. So only what the marks
+  // leave standing is supposed in, and orders the cells. "That leaves X alone" is still read off the
+  // chips on screen, so it is literally true of the board the player is looking at.
+  const cells: { c: string; s: string; shown: string[]; live: string[] }[] = [];
+  for (const c of ctx.catIds)
+    for (const s of ctx.suspects) {
+      const shown = candSet(ctx, grid, c, s);
+      const live = shown.filter((v) => !breaksUnder(gr, marks, s, c, v, []));
+      if (live.length > 1) cells.push({ c, s, shown, live });
+    }
+  cells.sort((x, y) => x.live.length - y.live.length);
+  // Every candidate the clues break, in the order a player would try them: fewest candidates first.
+  const broken: { s: string; c: string; v: string; pins: string | null }[] = [];
+  for (const { c, s, shown, live } of cells)
+    for (const v of live) {
+      if (!breaksUnder(gr, marks, s, c, v, C)) continue;
+      const left = shown.filter((x) => x !== v);
+      broken.push({ s, c, v, pins: left.length === 1 ? left[0] : null });
+    }
+  if (!broken.length) return { kind: "stuck" };
+  const advice = (b: (typeof broken)[number], clues: number[] | undefined): Advice =>
+    ({ kind: "suppose", suspect: b.s, cat: b.c, value: b.v, clues, pins: b.pins });
+  // One clue that breaks a supposition on its own is the best answer there is, so look for it first,
+  // across every candidate.
+  for (const b of broken)
+    for (let i = 0; i < C.length; i++)
+      if (breaksUnder(gr, marks, b.s, b.c, b.v, [C[i]])) return advice(b, [i + 1]);
+  // Otherwise each candidate's clues are cut down one at a time to a set in which every clue is
+  // needed, read against the player's own marks - a dozen propagations a candidate, where trying
+  // every pair and triple was hundreds and put a 🔴 hint at two seconds. The smallest of these is named;
+  // past MAX_CLASH clues the rung says only that the clues contradict each other.
+  let best: Advice | null = null, bestSize = Infinity;
+  for (const b of broken) {
+    let keep = C.map((_, i) => i);
+    for (let j = C.length - 1; j >= 0; j--) {
+      const without = keep.filter((i) => i !== j);
+      if (breaksUnder(gr, marks, b.s, b.c, b.v, without.map((i) => C[i]))) keep = without;
+    }
+    if (keep.length < bestSize) {
+      best = advice(b, keep.length <= MAX_CLASH ? keep.map((i) => i + 1) : undefined);
+      bestSize = keep.length;
+      if (bestSize === 2) break; // one clue alone was ruled out above, so two is the floor
+    }
+  }
+  return best!;
+}
+
+/** Does the case fall WITHOUT a single what-if? The board's own deductions (WEAK) and the
+    cross-references (GRID) each run to their end and hand the other what they found, until neither
+    moves. `grid_forced` runs GRID alone, from an empty board, so a case can be not grid-forced and
+    still give in to the two taken in turns - 17 of the first 362 bank 🔴 did, and a player
+    following the free rungs finished them without ever being asked to suppose anything. */
+export function forcedWithoutWhatIf(pz: Puzzle, clues: Clue[] = pz.clues): boolean {
+  const gr = new Grid(pz);
+  const cats = Object.keys(pz.CATS);
+  const poss = pz.freshPoss();
+  for (;;) {
+    pz.propagate(poss, clues);
+    if (pz.contradicts(poss)) return false;
+    if (pz.determinedCells(poss) === pz.cellCount()) return true;
+    const rel = new Map<string, number>();
+    for (const c of cats)
+      for (const s of pz.S) {
+        for (const v of pz.CATS[c])
+          if (!poss[c][s].has(v) && gr.setrel(rel, ["suspect", s], [c, v], -1) === "conflict") return false;
+        if (poss[c][s].size === 1 && gr.setrel(rel, ["suspect", s], [c, [...poss[c][s]][0]], 1) === "conflict") return false;
+      }
+    if (!gr.propagate(rel, clues)) return false;
+    let moved = false;
+    for (const c of cats)
+      for (const s of pz.S)
+        for (const v of [...poss[c][s]])
+          if (gr.get(rel, ["suspect", s], [c, v]) === -1) { poss[c][s].delete(v); moved = true; }
+    if (!moved) return false;
+  }
+}
+
+/** Does the case fall to one level of what-ifs, from an empty board? Assume a candidate, propagate
+    the GRID model, and on a contradiction cross the candidate out; repeat until solved. No what-if is
+    ever made inside another one - a case that needs that is not a fair daily, whatever its tier. */
+export function oneLevelSolvable(pz: Puzzle, clues: Clue[] = pz.clues): boolean {
+  const gr = new Grid(pz);
+  const rel = new Map<string, number>();
+  if (!gr.propagate(rel, clues)) return false;
+  for (;;) {
+    if (gr.solved(rel)) return true;
+    let progressed = false;
+    for (const s of gr.values["suspect"])
+      for (const c of Object.keys(pz.CATS))
+        for (const v of gr.values[c]) {
+          if (gr.get(rel, ["suspect", s], [c, v]) !== 0 || !breaksUnder(gr, rel, s, c, v, clues)) continue;
+          if (gr.setrel(rel, ["suspect", s], [c, v], -1) === "conflict" || !gr.propagate(rel, clues)) return false;
+          progressed = true;
+        }
+    if (!progressed) return false;
+  }
 }
 
 // ───────────────────────── tier classification ─────────────────────────
